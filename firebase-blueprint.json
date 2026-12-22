@@ -1,0 +1,283 @@
+{
+  "entities": {
+    "UserWorkspaceMembership": {
+      "title": "UserWorkspaceMembership",
+      "description": "Referência aos workspaces aos quais o usuário pertence.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "role": { "type": "string", "enum": ["admin", "comissao", "auditor"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "workspaceName", "role", "joinedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Unidade gestora de controle patrimonial.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seededDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerId", "seededDemo", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Membro autenticado do workspace com papel RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "comissao", "auditor"] },
+        "inviteToken": { "type": "string", "maxLength": 64 },
+        "auditId": { "type": "string", "maxLength": 128 },
+        "sectorId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    },
+    "Servidor": {
+      "title": "Servidor",
+      "description": "Cadastro de servidor público ou colaborador responsável por bens e comissões.",
+      "type": "object",
+      "properties": {
+        "matricula": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "qra": { "type": "string", "maxLength": 60 },
+        "telefone": { "type": "string", "maxLength": 40 },
+        "unidade": { "type": "string", "maxLength": 120 },
+        "cargo": { "type": "string", "maxLength": 80 },
+        "setorId": { "type": "string", "maxLength": 128 },
+        "setorNome": { "type": "string", "maxLength": 120 },
+        "ramal": { "type": "string", "maxLength": 40 },
+        "ativo": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nome", "matricula", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Sector": {
+      "title": "Sector",
+      "description": "Setor físico com sub-setores e token para QR Code.",
+      "type": "object",
+      "properties": {
+        "codigo": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "subSetores": { "type": "array" },
+        "localizacaoPadrao": { "type": "string", "maxLength": 160 },
+        "responsavelId": { "type": "string", "maxLength": 128 },
+        "responsavelNome": { "type": "string", "maxLength": 120 },
+        "responsavelMatricula": { "type": "string", "maxLength": 40 },
+        "descricao": { "type": "string", "maxLength": 400 },
+        "qrToken": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codigo", "nome", "qrToken", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Asset": {
+      "title": "Asset",
+      "description": "Bem patrimonial com todas as colunas exigidas de controle e auditoria.",
+      "type": "object",
+      "properties": {
+        "setor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "setorId": { "type": "string", "maxLength": 128 },
+        "descricao": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "dataTombamento": { "type": "string", "maxLength": 20 },
+        "tombo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "numeroNotaFiscal": { "type": "string", "maxLength": 60 },
+        "dataNf": { "type": "string", "maxLength": 20 },
+        "notaEmpenho": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "valorLiquido": { "type": "number" },
+        "placa": { "type": "string", "maxLength": 30 },
+        "chassi": { "type": "string", "maxLength": 50 },
+        "localizacaoFisica": { "type": "string", "maxLength": 160 },
+        "estadoBem": { "type": "string", "enum": ["ótimo", "bom", "regular", "péssimo"] },
+        "statusBem": { "type": "string", "enum": ["em uso", "defeito", "em manutenção", "ocioso", "leilão"] },
+        "responsavelId": { "type": "string", "maxLength": 128 },
+        "responsavelNome": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["setor", "descricao", "tombo", "status", "valorLiquido", "estadoBem", "statusBem", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Commission": {
+      "title": "Commission",
+      "description": "Comissão de inventário e gestão patrimonial.",
+      "type": "object",
+      "properties": {
+        "ano": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "portaria": { "type": "string", "maxLength": 80 },
+        "presidenteNome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "presidenteId": { "type": "string", "maxLength": 128 },
+        "membrosNomes": { "type": "array" },
+        "membrosIds": { "type": "array" },
+        "dataInicio": { "type": "string", "maxLength": 20 },
+        "dataFim": { "type": "string", "maxLength": 20 },
+        "objetivo": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["ativa", "planejada", "concluída"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ano", "nome", "presidenteNome", "membrosNomes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CommissionSchedule": {
+      "title": "CommissionSchedule",
+      "description": "Etapa do cronograma de atividades da comissão.",
+      "type": "object",
+      "properties": {
+        "commissionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titulo": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "setorNome": { "type": "string", "maxLength": 120 },
+        "responsavelNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dataPrevista": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "dataConclusao": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pendente", "em_andamento", "concluida"] },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commissionId", "titulo", "responsavelNome", "dataPrevista", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ActivityReport": {
+      "title": "ActivityReport",
+      "description": "Relatório formal de atividade executada pela comissão patrimonial.",
+      "type": "object",
+      "properties": {
+        "commissionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "commissionNome": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "dataRelatorio": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "setorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "responsavelNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "atividadeExecutada": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "bensConferidos": { "type": "number" },
+        "bensConferidosManual": { "type": "number" },
+        "bensNaoLocalizados": { "type": "number" },
+        "auditSessionId": { "type": "string", "maxLength": 128 },
+        "pendencias": { "type": "string", "maxLength": 1000 },
+        "parecer": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commissionId", "commissionNome", "dataRelatorio", "setorNome", "responsavelNome", "atividadeExecutada", "bensConferidos", "parecer", "createdBy", "createdAt"]
+    },
+    "AuditSession": {
+      "title": "AuditSession",
+      "description": "Sessão de auditoria de inventário em tempo real acessível via link móvel.",
+      "type": "object",
+      "properties": {
+        "titulo": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "commissionId": { "type": "string", "maxLength": 128 },
+        "commissionNome": { "type": "string", "maxLength": 160 },
+        "setorId": { "type": "string", "maxLength": 128 },
+        "setorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "responsavelEquipe": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "shareToken": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["ativa", "encerrada"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titulo", "setorNome", "responsavelEquipe", "shareToken", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditCheck": {
+      "title": "AuditCheck",
+      "description": "Check de conferência em tempo real de um bem patrimonial na auditoria de campo.",
+      "type": "object",
+      "properties": {
+        "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tombo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "descricao": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "setor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "localizacaoEncontrada": { "type": "string", "maxLength": 160 },
+        "estadoBem": { "type": "string", "enum": ["ótimo", "bom", "regular", "péssimo"] },
+        "statusBem": { "type": "string", "enum": ["em uso", "defeito", "em manutenção", "ocioso", "leilão"] },
+        "resultado": { "type": "string", "enum": ["conferido", "conferido_manual", "divergencia", "nao_localizado", "pendente"] },
+        "conferidoPor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "conferidoUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "observacao": { "type": "string", "maxLength": 400 },
+        "checkedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assetId", "tombo", "descricao", "setor", "estadoBem", "statusBem", "resultado", "conferidoPor", "conferidoUid", "checkedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro imutável de ações administrativas críticas (ex: exclusão de setor).",
+      "type": "object",
+      "properties": {
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityLabel": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "motivo": { "type": "string", "maxLength": 500 },
+        "details": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityType", "entityId", "entityLabel", "action", "actorUid", "actorEmail", "motivo", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/userWorkspaces/{userId}/memberships/{workspaceId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceMembership" },
+      "description": "Referências privadas dos workspaces pertencentes ao usuário."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace patrimonial principal."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Lista de membros e papéis RBAC do workspace."
+    },
+    "/workspaces/{workspaceId}/servidores/{servidorId}": {
+      "schema": { "$ref": "#/entities/Servidor" },
+      "description": "Servidores públicos/responsáveis vinculados ao workspace."
+    },
+    "/workspaces/{workspaceId}/sectors/{sectorId}": {
+      "schema": { "$ref": "#/entities/Sector" },
+      "description": "Setores físicos com token para QR Code de inventário rápido."
+    },
+    "/workspaces/{workspaceId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/Asset" },
+      "description": "Bens patrimoniais com todas as colunas de tombamento, NF, empenho, estado e status."
+    },
+    "/workspaces/{workspaceId}/commissions/{commissionId}": {
+      "schema": { "$ref": "#/entities/Commission" },
+      "description": "Comissões patrimoniais."
+    },
+    "/workspaces/{workspaceId}/commissionSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/CommissionSchedule" },
+      "description": "Cronograma de atividades das comissões."
+    },
+    "/workspaces/{workspaceId}/activityReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ActivityReport" },
+      "description": "Relatórios formais de atividades das comissões."
+    },
+    "/workspaces/{workspaceId}/auditSessions/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditSession" },
+      "description": "Sessões de auditoria em tempo real via link compartilhável."
+    },
+    "/workspaces/{workspaceId}/auditSessions/{auditId}/checks/{assetId}": {
+      "schema": { "$ref": "#/entities/AuditCheck" },
+      "description": "Checks individuais de conferência em tempo real."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Logs imutáveis de auditoria administrativa."
+    }
+  }
+}

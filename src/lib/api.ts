@@ -1,0 +1,425 @@
+import {
+  ActivityReport,
+  Asset,
+  AssetClassificationBucket,
+  AssetLocationBucket,
+  AuditCheck,
+  AuditLogEntry,
+  AuditSession,
+  Commission,
+  CommissionSchedule,
+  Sector,
+  Servidor,
+  WorkspaceRole,
+} from '../types';
+import { authFetch } from './firebase';
+
+export class ApiClientError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function parseJson<T>(res: Response): Promise<T> {
+  let payload: unknown = null;
+  try {
+    payload = await res.json();
+  } catch {
+    // Non-JSON response
+  }
+  if (!res.ok) {
+    const msg =
+      payload && typeof payload === 'object' && 'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : `Erro HTTP ${res.status}`;
+    throw new ApiClientError(res.status, msg);
+  }
+  return payload as T;
+}
+
+export interface BootstrapResponse {
+  workspace: {
+    id: string;
+    name: string;
+    ownerId: string;
+    seededDemo: boolean;
+  };
+  role: WorkspaceRole;
+  sectors: Sector[];
+  servidores: Servidor[];
+  commissions: Commission[];
+  schedules: CommissionSchedule[];
+  activityReports: ActivityReport[];
+  auditSessions: AuditSession[];
+  totalAssetsCount: number;
+  assets: Asset[];
+  assetCountsBySector: Record<string, number>;
+  assetLocationBuckets: AssetLocationBucket[];
+  assetClassificationBuckets: AssetClassificationBucket[];
+  checksBySession: Record<string, AuditCheck[]>;
+}
+
+export const api = {
+  async ensureWorkspace(): Promise<{
+    workspaceId: string;
+    workspaceName: string;
+    role: WorkspaceRole;
+    seededDemo: boolean;
+  }> {
+    const res = await authFetch('/api/workspace/ensure', { method: 'POST' });
+    return parseJson(res);
+  },
+
+  async joinWorkspace(params: {
+    workspaceId: string;
+    inviteToken: string;
+    auditId?: string | null;
+    sectorId?: string | null;
+  }): Promise<{ workspaceId: string; workspaceName: string; role: WorkspaceRole }> {
+    const res = await authFetch('/api/workspace/join', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return parseJson(res);
+  },
+
+  async getBootstrap(workspaceId: string): Promise<BootstrapResponse> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/bootstrap`);
+    return parseJson(res);
+  },
+
+  async seedDemo(workspaceId: string): Promise<{ alreadySeeded: boolean }> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/seed-demo`, {
+      method: 'POST',
+    });
+    return parseJson(res);
+  },
+
+  async queryAssets(
+    workspaceId: string,
+    params: {
+      search?: string;
+      setor?: string;
+      setorId?: string;
+      estado?: string;
+      statusBem?: string;
+      sortBy?: string;
+      sortDir?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<{ items: Asset[]; totalFiltered: number }> {
+    const sp = new URLSearchParams();
+    if (params.search) sp.set('search', params.search);
+    if (params.setor) sp.set('setor', params.setor);
+    if (params.setorId) sp.set('setorId', params.setorId);
+    if (params.estado) sp.set('estado', params.estado);
+    if (params.statusBem) sp.set('statusBem', params.statusBem);
+    if (params.sortBy) sp.set('sortBy', params.sortBy);
+    if (params.sortDir) sp.set('sortDir', params.sortDir);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/assets?${sp.toString()}`,
+    );
+    return parseJson(res);
+  },
+
+  async getWorkspaceTombos(workspaceId: string): Promise<string[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/tombos`,
+    );
+    const data = await parseJson<{ tombos: string[] }>(res);
+    return data.tombos;
+  },
+
+  async createAsset(workspaceId: string, payload: Record<string, unknown>): Promise<Asset> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/assets`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async updateAsset(
+    workspaceId: string,
+    assetId: string,
+    payload: Record<string, unknown>,
+  ): Promise<Asset> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(assetId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteAsset(workspaceId: string, assetId: string): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(assetId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  async importAssetsBulk(
+    workspaceId: string,
+    rows: Record<string, unknown>[],
+  ): Promise<{ assetsCount: number; sectorsCount: number; skippedDuplicates: number }> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/import`, {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
+    });
+    return parseJson(res);
+  },
+
+  async createSector(workspaceId: string, payload: Record<string, unknown>): Promise<Sector> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/sectors`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async updateSector(
+    workspaceId: string,
+    sectorId: string,
+    payload: Record<string, unknown>,
+  ): Promise<Sector> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteSector(
+    workspaceId: string,
+    sectorId: string,
+    motivo?: string,
+  ): Promise<{ ok: boolean; auditLog?: AuditLogEntry }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}`,
+      {
+        method: 'DELETE',
+        body: motivo ? JSON.stringify({ motivo }) : undefined,
+      },
+    );
+    return parseJson(res);
+  },
+
+  async getAuditLogs(workspaceId: string): Promise<AuditLogEntry[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-logs`,
+    );
+    const data = await parseJson<{ logs: AuditLogEntry[] }>(res);
+    return data.logs;
+  },
+
+  async createServidor(workspaceId: string, payload: Record<string, unknown>): Promise<Servidor> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/servidores`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async updateServidor(
+    workspaceId: string,
+    servidorId: string,
+    payload: Record<string, unknown>,
+  ): Promise<Servidor> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/servidores/${encodeURIComponent(servidorId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteServidor(workspaceId: string, servidorId: string): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/servidores/${encodeURIComponent(servidorId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  async createCommission(
+    workspaceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<Commission> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/commissions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async updateCommission(
+    workspaceId: string,
+    commissionId: string,
+    payload: Record<string, unknown>,
+  ): Promise<Commission> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/commissions/${encodeURIComponent(commissionId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteCommission(workspaceId: string, commissionId: string): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/commissions/${encodeURIComponent(commissionId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  async createSchedule(
+    workspaceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<CommissionSchedule> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/schedules`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async updateScheduleStatus(
+    workspaceId: string,
+    scheduleId: string,
+    status: string,
+  ): Promise<CommissionSchedule> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/schedules/${encodeURIComponent(scheduleId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteSchedule(workspaceId: string, scheduleId: string): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  async createReport(
+    workspaceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<ActivityReport> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/reports`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async deleteReport(workspaceId: string, reportId: string): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/reports/${encodeURIComponent(reportId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  async createAuditSession(
+    workspaceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<AuditSession> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async updateAuditSessionStatus(
+    workspaceId: string,
+    sessionId: string,
+    status: string,
+  ): Promise<AuditSession> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async getAuditChecks(workspaceId: string, sessionId: string): Promise<AuditCheck[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/checks`,
+    );
+    const data = await parseJson<{ checks: AuditCheck[] }>(res);
+    return data.checks;
+  },
+
+  async addSectorLocation(
+    workspaceId: string,
+    sectorId: string,
+    nome: string,
+  ): Promise<Sector> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}/locations`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ nome }),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async upsertAuditCheck(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ check: AuditCheck; updatedAsset: Asset; updatedSector?: Sector | null }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteAuditCheck(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+  ): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+    await parseJson(res);
+  },
+};

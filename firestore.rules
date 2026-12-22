@@ -1,0 +1,592 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function getMemberRole(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isWorkspaceAdminOrComissao(workspaceId) {
+      return isWorkspaceMember(workspaceId) &&
+        (getMemberRole(workspaceId) == 'admin' || getMemberRole(workspaceId) == 'comissao');
+    }
+
+    function isWorkspaceAdmin(workspaceId) {
+      return isWorkspaceOwner(workspaceId) ||
+        (isWorkspaceMember(workspaceId) && getMemberRole(workspaceId) == 'admin');
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'comissao', 'auditor'];
+    }
+
+    function isValidEstadoBem(estado) {
+      return estado in ['ótimo', 'bom', 'regular', 'péssimo'];
+    }
+
+    function isValidStatusBem(statusBem) {
+      return statusBem in ['em uso', 'defeito', 'em manutenção', 'ocioso', 'leilão'];
+    }
+
+    function isValidAuditOutcome(resultado) {
+      return resultado in ['conferido', 'conferido_manual', 'divergencia', 'nao_localizado', 'pendente'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserMembership(data) {
+      return data.keys().hasAll(['workspaceId', 'workspaceName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['workspaceId', 'workspaceName', 'role', 'joinedAt']) &&
+        isValidId(data.workspaceId) &&
+        data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 140 &&
+        isValidRole(data.role) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'seededDemo', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'ownerId', 'seededDemo', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        isValidId(data.ownerId) &&
+        data.seededDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'inviteToken', 'auditId', 'sectorId', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isValidRole(data.role) &&
+        (!('inviteToken' in data) || (data.inviteToken is string && data.inviteToken.size() <= 64)) &&
+        (!('auditId' in data) || (data.auditId is string && data.auditId.size() <= 128)) &&
+        (!('sectorId' in data) || (data.sectorId is string && data.sectorId.size() <= 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidServidor(data) {
+      return data.keys().hasAll(['nome', 'matricula', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['nome', 'matricula', 'qra', 'telefone', 'unidade', 'cargo', 'setorId', 'setorNome', 'ramal', 'ativo', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120 &&
+        data.matricula is string && data.matricula.size() >= 1 && data.matricula.size() <= 40 &&
+        (!('qra' in data) || (data.qra is string && data.qra.size() <= 60)) &&
+        (!('telefone' in data) || (data.telefone is string && data.telefone.size() <= 40)) &&
+        (!('unidade' in data) || (data.unidade is string && data.unidade.size() <= 120)) &&
+        (!('cargo' in data) || (data.cargo is string && data.cargo.size() <= 80)) &&
+        (!('setorId' in data) || (data.setorId is string && data.setorId.size() <= 128)) &&
+        (!('setorNome' in data) || (data.setorNome is string && data.setorNome.size() <= 120)) &&
+        (!('ramal' in data) || (data.ramal is string && data.ramal.size() <= 40)) &&
+        (!('ativo' in data) || data.ativo is bool) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSector(data) {
+      return data.keys().hasAll(['codigo', 'nome', 'qrToken', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['codigo', 'nome', 'subSetores', 'localizacaoPadrao', 'responsavelId', 'responsavelNome', 'responsavelMatricula', 'descricao', 'qrToken', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.codigo is string && data.codigo.size() >= 1 && data.codigo.size() <= 30 &&
+        data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120 &&
+        (!('subSetores' in data) || (data.subSetores is list && data.subSetores.size() <= 50 && (data.subSetores.size() == 0 || (data.subSetores[0] is string && data.subSetores[0].size() <= 120)))) &&
+        (!('localizacaoPadrao' in data) || (data.localizacaoPadrao is string && data.localizacaoPadrao.size() <= 160)) &&
+        (!('responsavelId' in data) || (data.responsavelId is string && data.responsavelId.size() <= 128)) &&
+        (!('responsavelNome' in data) || (data.responsavelNome is string && data.responsavelNome.size() <= 120)) &&
+        (!('responsavelMatricula' in data) || (data.responsavelMatricula is string && data.responsavelMatricula.size() <= 40)) &&
+        (!('descricao' in data) || (data.descricao is string && data.descricao.size() <= 400)) &&
+        data.qrToken is string && data.qrToken.size() >= 16 && data.qrToken.size() <= 64 && data.qrToken.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAsset(data) {
+      return data.keys().hasAll(['setor', 'descricao', 'tombo', 'status', 'valorLiquido', 'estadoBem', 'statusBem', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'setor', 'setorId', 'descricao', 'dataTombamento', 'tombo',
+          'numeroNotaFiscal', 'dataNf', 'notaEmpenho', 'status', 'valorLiquido',
+          'placa', 'chassi', 'localizacaoFisica', 'estadoBem', 'statusBem',
+          'responsavelId', 'responsavelNome', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.setor is string && data.setor.size() >= 1 && data.setor.size() <= 120 &&
+        (!('setorId' in data) || (data.setorId is string && data.setorId.size() <= 128)) &&
+        data.descricao is string && data.descricao.size() >= 2 && data.descricao.size() <= 300 &&
+        (!('dataTombamento' in data) || (data.dataTombamento is string && data.dataTombamento.size() <= 20)) &&
+        data.tombo is string && data.tombo.size() >= 1 && data.tombo.size() <= 60 &&
+        (!('numeroNotaFiscal' in data) || (data.numeroNotaFiscal is string && data.numeroNotaFiscal.size() <= 60)) &&
+        (!('dataNf' in data) || (data.dataNf is string && data.dataNf.size() <= 20)) &&
+        (!('notaEmpenho' in data) || (data.notaEmpenho is string && data.notaEmpenho.size() <= 60)) &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
+        data.valorLiquido is number && data.valorLiquido >= 0 &&
+        (!('placa' in data) || (data.placa is string && data.placa.size() <= 30)) &&
+        (!('chassi' in data) || (data.chassi is string && data.chassi.size() <= 50)) &&
+        (!('localizacaoFisica' in data) || (data.localizacaoFisica is string && data.localizacaoFisica.size() <= 160)) &&
+        isValidEstadoBem(data.estadoBem) &&
+        isValidStatusBem(data.statusBem) &&
+        (!('responsavelId' in data) || (data.responsavelId is string && data.responsavelId.size() <= 128)) &&
+        (!('responsavelNome' in data) || (data.responsavelNome is string && data.responsavelNome.size() <= 120)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommission(data) {
+      return data.keys().hasAll(['ano', 'nome', 'presidenteNome', 'membrosNomes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ano', 'nome', 'portaria', 'presidenteNome', 'presidenteId', 'membrosNomes', 'membrosIds', 'dataInicio', 'dataFim', 'objetivo', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.ano is string && data.ano.size() >= 4 && data.ano.size() <= 10 &&
+        data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 160 &&
+        (!('portaria' in data) || (data.portaria is string && data.portaria.size() <= 80)) &&
+        data.presidenteNome is string && data.presidenteNome.size() >= 2 && data.presidenteNome.size() <= 120 &&
+        (!('presidenteId' in data) || (data.presidenteId is string && data.presidenteId.size() <= 128)) &&
+        data.membrosNomes is list && data.membrosNomes.size() <= 30 &&
+        (data.membrosNomes.size() == 0 || (data.membrosNomes[0] is string && data.membrosNomes[0].size() <= 120)) &&
+        (!('membrosIds' in data) || (data.membrosIds is list && data.membrosIds.size() <= 30 && (data.membrosIds.size() == 0 || (data.membrosIds[0] is string && data.membrosIds[0].size() <= 128)))) &&
+        (!('dataInicio' in data) || (data.dataInicio is string && data.dataInicio.size() <= 20)) &&
+        (!('dataFim' in data) || (data.dataFim is string && data.dataFim.size() <= 20)) &&
+        (!('objetivo' in data) || (data.objetivo is string && data.objetivo.size() <= 500)) &&
+        data.status in ['ativa', 'planejada', 'concluída'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommissionSchedule(data) {
+      return data.keys().hasAll(['commissionId', 'titulo', 'responsavelNome', 'dataPrevista', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['commissionId', 'titulo', 'setorNome', 'responsavelNome', 'dataPrevista', 'dataConclusao', 'status', 'observacoes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.commissionId) &&
+        data.titulo is string && data.titulo.size() >= 2 && data.titulo.size() <= 160 &&
+        (!('setorNome' in data) || (data.setorNome is string && data.setorNome.size() <= 120)) &&
+        data.responsavelNome is string && data.responsavelNome.size() >= 1 && data.responsavelNome.size() <= 120 &&
+        data.dataPrevista is string && data.dataPrevista.size() >= 1 && data.dataPrevista.size() <= 20 &&
+        (!('dataConclusao' in data) || (data.dataConclusao is string && data.dataConclusao.size() <= 20)) &&
+        data.status in ['pendente', 'em_andamento', 'concluida'] &&
+        (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivityReport(data) {
+      return data.keys().hasAll(['commissionId', 'commissionNome', 'dataRelatorio', 'setorNome', 'responsavelNome', 'atividadeExecutada', 'bensConferidos', 'parecer', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['commissionId', 'commissionNome', 'dataRelatorio', 'setorNome', 'responsavelNome', 'atividadeExecutada', 'bensConferidos', 'bensConferidosManual', 'bensNaoLocalizados', 'auditSessionId', 'pendencias', 'parecer', 'createdBy', 'createdAt']) &&
+        isValidId(data.commissionId) &&
+        data.commissionNome is string && data.commissionNome.size() >= 1 && data.commissionNome.size() <= 160 &&
+        data.dataRelatorio is string && data.dataRelatorio.size() >= 1 && data.dataRelatorio.size() <= 20 &&
+        data.setorNome is string && data.setorNome.size() >= 1 && data.setorNome.size() <= 120 &&
+        data.responsavelNome is string && data.responsavelNome.size() >= 1 && data.responsavelNome.size() <= 120 &&
+        data.atividadeExecutada is string && data.atividadeExecutada.size() >= 2 && data.atividadeExecutada.size() <= 500 &&
+        data.bensConferidos is number && data.bensConferidos >= 0 &&
+        (!('bensConferidosManual' in data) || (data.bensConferidosManual is number && data.bensConferidosManual >= 0)) &&
+        (!('bensNaoLocalizados' in data) || (data.bensNaoLocalizados is number && data.bensNaoLocalizados >= 0)) &&
+        (!('auditSessionId' in data) || (data.auditSessionId is string && data.auditSessionId.size() <= 128)) &&
+        (!('pendencias' in data) || (data.pendencias is string && data.pendencias.size() <= 1000)) &&
+        data.parecer is string && data.parecer.size() >= 2 && data.parecer.size() <= 1000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['entityType', 'entityId', 'entityLabel', 'action', 'actorUid', 'actorEmail', 'motivo', 'createdAt']) &&
+        data.keys().hasOnly(['entityType', 'entityId', 'entityLabel', 'action', 'actorUid', 'actorEmail', 'motivo', 'details', 'createdAt']) &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 60 &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.entityLabel is string && data.entityLabel.size() <= 200 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
+        isValidId(data.actorUid) &&
+        data.actorEmail is string && data.actorEmail.size() <= 180 &&
+        data.motivo is string && data.motivo.size() <= 500 &&
+        (!('details' in data) || data.details is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditSession(data) {
+      return data.keys().hasAll(['titulo', 'setorNome', 'responsavelEquipe', 'shareToken', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['titulo', 'commissionId', 'commissionNome', 'setorId', 'setorNome', 'responsavelEquipe', 'shareToken', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.titulo is string && data.titulo.size() >= 2 && data.titulo.size() <= 160 &&
+        (!('commissionId' in data) || (data.commissionId is string && data.commissionId.size() <= 128)) &&
+        (!('commissionNome' in data) || (data.commissionNome is string && data.commissionNome.size() <= 160)) &&
+        (!('setorId' in data) || (data.setorId is string && data.setorId.size() <= 128)) &&
+        data.setorNome is string && data.setorNome.size() >= 1 && data.setorNome.size() <= 120 &&
+        data.responsavelEquipe is string && data.responsavelEquipe.size() >= 2 && data.responsavelEquipe.size() <= 120 &&
+        data.shareToken is string && data.shareToken.size() >= 16 && data.shareToken.size() <= 64 && data.shareToken.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.status in ['ativa', 'encerrada'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditCheck(data) {
+      return data.keys().hasAll(['assetId', 'tombo', 'descricao', 'setor', 'estadoBem', 'statusBem', 'resultado', 'conferidoPor', 'conferidoUid', 'checkedAt']) &&
+        data.keys().hasOnly(['assetId', 'tombo', 'descricao', 'setor', 'localizacaoEncontrada', 'estadoBem', 'statusBem', 'resultado', 'conferidoPor', 'conferidoUid', 'observacao', 'checkedAt']) &&
+        isValidId(data.assetId) &&
+        data.tombo is string && data.tombo.size() >= 1 && data.tombo.size() <= 60 &&
+        data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 300 &&
+        data.setor is string && data.setor.size() >= 1 && data.setor.size() <= 120 &&
+        (!('localizacaoEncontrada' in data) || (data.localizacaoEncontrada is string && data.localizacaoEncontrada.size() <= 160)) &&
+        isValidEstadoBem(data.estadoBem) &&
+        isValidStatusBem(data.statusBem) &&
+        isValidAuditOutcome(data.resultado) &&
+        data.conferidoPor is string && data.conferidoPor.size() >= 1 && data.conferidoPor.size() <= 120 &&
+        isValidId(data.conferidoUid) &&
+        (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 400)) &&
+        data.checkedAt is timestamp;
+    }
+
+    function isValidAuditJoinToken(workspaceId, data) {
+      return 'inviteToken' in data &&
+        data.inviteToken is string &&
+        data.inviteToken.size() >= 16 &&
+        (
+          (
+            'auditId' in data &&
+            isValidId(data.auditId) &&
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/auditSessions/$(data.auditId)) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/auditSessions/$(data.auditId)).data.status == 'ativa' &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/auditSessions/$(data.auditId)).data.shareToken == data.inviteToken
+          ) || (
+            'sectorId' in data &&
+            isValidId(data.sectorId) &&
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/sectors/$(data.sectorId)) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/sectors/$(data.sectorId)).data.qrToken == data.inviteToken
+          )
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /userWorkspaces/{userId}/memberships/{workspaceId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isValidId(workspaceId) && request.auth.uid == userId;
+      allow list: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(workspaceId) &&
+        request.auth.uid == userId &&
+        isValidUserMembership(incoming()) &&
+        incoming().workspaceId == workspaceId &&
+        incoming().joinedAt == request.time &&
+        (
+          (incoming().role == 'admin' && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) ||
+          (incoming().role == 'auditor' && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)))
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(workspaceId) &&
+        request.auth.uid == userId &&
+        isValidUserMembership(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName']) &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().role == existing().role &&
+        incoming().joinedAt == existing().joinedAt;
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(workspaceId) && request.auth.uid == userId;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isVerifiedUser() && isValidId(workspaceId) && (isWorkspaceOwner(workspaceId) || isWorkspaceMember(workspaceId));
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        isValidWorkspace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        isValidWorkspace(incoming()) &&
+        isWorkspaceOwner(workspaceId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'seededDemo', 'updatedAt']) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(workspaceId) && isWorkspaceOwner(workspaceId);
+
+      // Members subcollection (Master Gate)
+      match /members/{memberId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberId) && (request.auth.uid == memberId || isWorkspaceMember(workspaceId));
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberId) &&
+          isValidWorkspaceMember(incoming()) &&
+          incoming().uid == memberId &&
+          incoming().createdAt == request.time &&
+          (
+            (request.auth.uid == memberId && incoming().role == 'admin' && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) ||
+            (isWorkspaceAdmin(workspaceId) && incoming().role in ['comissao', 'auditor']) ||
+            (request.auth.uid == memberId && incoming().role == 'auditor' && isValidAuditJoinToken(workspaceId, incoming()))
+          );
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberId) &&
+          isValidWorkspaceMember(incoming()) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName']) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberId) && isWorkspaceAdmin(workspaceId) && memberId != request.auth.uid;
+      }
+
+      // Servidores
+      match /servidores/{servidorId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(servidorId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(servidorId) &&
+          isValidServidor(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(servidorId) &&
+          isValidServidor(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'matricula', 'qra', 'telefone', 'unidade', 'cargo', 'setorId', 'setorNome', 'ramal', 'ativo', 'updatedAt']) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(servidorId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Setores
+      match /sectors/{sectorId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(sectorId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(sectorId) &&
+          isValidSector(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(sectorId) &&
+          isValidSector(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['codigo', 'nome', 'subSetores', 'localizacaoPadrao', 'responsavelId', 'responsavelNome', 'responsavelMatricula', 'descricao', 'qrToken', 'updatedAt']) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(sectorId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Bens Patrimoniais
+      match /assets/{assetId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(assetId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(assetId) &&
+          isValidAsset(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(assetId) &&
+          isValidAsset(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isWorkspaceAdminOrComissao(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'setor', 'setorId', 'descricao', 'dataTombamento', 'tombo',
+                'numeroNotaFiscal', 'dataNf', 'notaEmpenho', 'status', 'valorLiquido',
+                'placa', 'chassi', 'localizacaoFisica', 'estadoBem', 'statusBem',
+                'responsavelId', 'responsavelNome', 'updatedAt'
+              ])) ||
+            (isWorkspaceMember(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['localizacaoFisica', 'estadoBem', 'statusBem', 'updatedAt']))
+          );
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(assetId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Comissões
+      match /commissions/{commissionId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(commissionId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(commissionId) &&
+          isValidCommission(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(commissionId) &&
+          isValidCommission(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          (existing().status != 'concluída' || isWorkspaceAdmin(workspaceId)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ano', 'nome', 'portaria', 'presidenteNome', 'presidenteId', 'membrosNomes', 'membrosIds', 'dataInicio', 'dataFim', 'objetivo', 'status', 'updatedAt']) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(commissionId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Cronograma de Atividades
+      match /commissionSchedules/{scheduleId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(scheduleId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(scheduleId) &&
+          isValidCommissionSchedule(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/commissions/$(incoming().commissionId)) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(scheduleId) &&
+          isValidCommissionSchedule(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['titulo', 'setorNome', 'responsavelNome', 'dataPrevista', 'dataConclusao', 'status', 'observacoes', 'updatedAt']) &&
+          incoming().commissionId == existing().commissionId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(scheduleId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Relatórios de Atividades
+      match /activityReports/{reportId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(reportId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(reportId) &&
+          isValidActivityReport(incoming()) &&
+          isWorkspaceMember(workspaceId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/commissions/$(incoming().commissionId)) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(reportId) && isWorkspaceAdminOrComissao(workspaceId);
+      }
+
+      // Sessões de Auditoria em Tempo Real
+      match /auditSessions/{auditId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(auditId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(auditId) &&
+          isValidAuditSession(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(auditId) &&
+          isValidAuditSession(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          (existing().status != 'encerrada' || isWorkspaceAdmin(workspaceId)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['titulo', 'responsavelEquipe', 'status', 'updatedAt']) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().shareToken == existing().shareToken &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(auditId) && isWorkspaceAdminOrComissao(workspaceId);
+
+        // Checks individuais em tempo real
+        match /checks/{assetId} {
+          allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(auditId) && isValidId(assetId) && isWorkspaceMember(workspaceId);
+          allow list: if isVerifiedUser() && isValidId(auditId) && isWorkspaceMember(workspaceId);
+          allow create: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(auditId) &&
+            isValidId(assetId) &&
+            isValidAuditCheck(incoming()) &&
+            isWorkspaceMember(workspaceId) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/auditSessions/$(auditId)).data.status == 'ativa' &&
+            incoming().assetId == assetId &&
+            incoming().conferidoUid == request.auth.uid &&
+            incoming().checkedAt == request.time;
+          allow update: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(auditId) &&
+            isValidId(assetId) &&
+            isValidAuditCheck(incoming()) &&
+            isWorkspaceMember(workspaceId) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/auditSessions/$(auditId)).data.status == 'ativa' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['localizacaoEncontrada', 'estadoBem', 'statusBem', 'resultado', 'conferidoPor', 'conferidoUid', 'observacao', 'checkedAt']) &&
+            incoming().assetId == existing().assetId &&
+            incoming().tombo == existing().tombo &&
+            incoming().conferidoUid == request.auth.uid &&
+            incoming().checkedAt == request.time;
+          allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(auditId) && isValidId(assetId) && isWorkspaceAdminOrComissao(workspaceId);
+        }
+      }
+
+      // Logs imutáveis de auditoria administrativa
+      match /auditLogs/{logId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(logId) && isWorkspaceMember(workspaceId);
+        allow list: if isVerifiedUser() && isWorkspaceMember(workspaceId);
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming()) &&
+          isWorkspaceAdminOrComissao(workspaceId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

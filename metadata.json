@@ -1,0 +1,6 @@
+{
+  "name": "Comissão de Inventário — Gestão Patrimonial SAP-CE",
+  "description": "Aplicação PWA para controle de patrimônio, cadastro de servidores e setores, importação e exportação Excel/CSV, comissões, auditoria em tempo real e QR Code.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

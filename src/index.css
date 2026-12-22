@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Paleta Verde Padrão Governo do Estado do Ceará + Tons Pastéis */
+    --ceara-green: #006E3A;
+    --ceara-green-hover: #00572E;
+    --ceara-green-deep: #004222;
+    --ceara-pastel: #E8F5ED;
+    --ceara-pastel-hover: #D8EFE1;
+    --ceara-pastel-soft: #F4F9F6;
+    --ceara-pastel-border: #C3E3CF;
+    --ceara-gold-pastel: #FCF6E3;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--ceara-pastel-soft);
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Padrão zebrado global para todas as tabelas da aplicação */
+  table thead {
+    background-color: #ebf5ef;
+  }
+
+  table tbody tr:nth-child(odd) {
+    background-color: #ffffff;
+  }
+
+  table tbody tr:nth-child(even) {
+    background-color: #f3f9f5;
+  }
+
+  table tbody tr:hover {
+    background-color: #e6f3eb;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
