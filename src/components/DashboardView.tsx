@@ -31,10 +31,10 @@ export type DashboardTargetTab =
   | 'setores'
   | 'servidores'
   | 'comissoes'
-  | 'cronograma'
-  | 'auditoria'
   | 'relatorios_campo'
-  | 'relatorios_comissao';
+  | 'etapa2'
+  | 'relatorios_comissao'
+  | 'relatorios_pendencias';
 
 interface DashboardViewProps {
   commissions: Commission[];
@@ -159,17 +159,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         if (c.resultado !== 'pendente' && c.validadoEtapa2) validadosEtapa2 += 1;
       });
 
-      const resolved = conferidos + conferidosManual + naoLocalizados + divergencias;
-      const pendentes = Math.max(0, totalBens - resolved);
+      const finalizados = conferidos + conferidosManual + naoLocalizados;
+      const resolved = finalizados + divergencias;
+      const pendentes = Math.max(0, totalBens - finalizados);
 
       let status: SectorStatusKey = 'nao_auditado';
-      if (totalBens > 0 && pendentes === 0 && divergencias === 0) {
+      if (totalBens > 0 && pendentes === 0) {
         status = 'auditado';
       } else if (resolved > 0) {
         status = 'em_andamento';
       }
 
-      const percent = totalBens > 0 ? Math.min(100, Math.round((resolved / totalBens) * 100)) : 0;
+      const percent = totalBens > 0 ? Math.min(100, Math.round((finalizados / totalBens) * 100)) : 0;
 
       return {
         sector: sec,
@@ -215,10 +216,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     // Fallback when totalAssetsCount > sum of sector buckets (e.g. assets without sector)
     const effectiveTotal = Math.max(totalBens, totalAssetsCount);
-    const resolved = conferidos + conferidosManual + naoLocalizados + divergencias;
-    const effectivePending = Math.max(0, effectiveTotal - resolved);
+    const finalizados = conferidos + conferidosManual + naoLocalizados;
+    const resolved = finalizados + divergencias;
+    const effectivePending = Math.max(0, effectiveTotal - finalizados);
     const overallPct =
-      effectiveTotal > 0 ? Math.min(100, Math.round((resolved / effectiveTotal) * 100)) : 0;
+      effectiveTotal > 0 ? Math.min(100, Math.round((finalizados / effectiveTotal) * 100)) : 0;
 
     return {
       totalBens: effectiveTotal,
@@ -679,7 +681,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div>
               <h3 className="text-sm font-bold text-[#004222]">Evolução por Setor</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Um setor é considerado auditado somente após todos os itens serem conferidos ou marcados como não localizados.
+                Um setor é considerado concluído quando todos os itens estiverem marcados como conferido, tombo manual ou não localizado.
               </p>
             </div>
 

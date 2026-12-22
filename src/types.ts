@@ -102,6 +102,13 @@ export interface Asset {
   updatedAt?: DateValue;
 }
 
+export interface Stage2WaiverInfo {
+  waived: boolean;
+  motivo: string;
+  waivedBy: string;
+  waivedAt: string;
+}
+
 export interface Commission {
   id: string;
   ano?: string;
@@ -116,6 +123,8 @@ export interface Commission {
   objetivo?: string;
   status: CommissionStatus;
   shareToken?: string;
+  stage2Token?: string;
+  stage2Waivers?: Record<string, Stage2WaiverInfo>;
   createdBy: string;
   createdAt?: DateValue;
   updatedAt?: DateValue;
@@ -226,6 +235,29 @@ export interface AuditLogEntry {
   motivo: string;
   details: Record<string, unknown>;
   createdAt?: DateValue;
+}
+
+export interface AssetTransfer {
+  id: string;
+  workspaceId?: string;
+  sessionId?: string;
+  commissionId?: string;
+  commissionNome?: string;
+  assetId: string;
+  tombo: string;
+  descricao: string;
+  setorOrigemId?: string;
+  setorOrigemNome: string;
+  localOrigem?: string;
+  setorDestinoId?: string;
+  setorDestinoNome: string;
+  localDestino: string;
+  estadoBem: EstadoBem;
+  statusBem: StatusBem;
+  conferidoPor: string;
+  conferidoUid?: string;
+  observacao?: string;
+  transferredAt?: DateValue;
 }
 
 export interface AssetLocationBucket {

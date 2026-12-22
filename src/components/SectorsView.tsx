@@ -1,5 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Edit2, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Edit2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { api, ApiClientError } from '../lib/api';
 import {
   ActivityReport,
@@ -32,6 +44,7 @@ interface SectorsViewProps {
   onSectorCreated?: (created: Sector) => void;
   onSectorUpdated?: (updated: Sector) => void;
   onSectorDeleted?: (id: string) => void;
+  onLocationMutated?: () => void;
 }
 
 function parseSubSetoresInput(raw: string): string[] {
@@ -83,6 +96,7 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
   onSectorCreated,
   onSectorUpdated,
   onSectorDeleted,
+  onLocationMutated,
 }) => {
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -104,6 +118,20 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
   const [responsavelMatricula, setResponsavelMatricula] = useState('');
   const [responsavelSearch, setResponsavelSearch] = useState('');
   const [descricao, setDescricao] = useState('');
+
+  // Sub-setor (local) edit & delete with asset usage warning
+  const [editingSubIndex, setEditingSubIndex] = useState<number | null>(null);
+  const [editingSubValue, setEditingSubValue] = useState('');
+  const [locActionState, setLocActionState] = useState<{
+    action: 'rename' | 'delete';
+    index: number;
+    oldLocation: string;
+    newLocation?: string;
+    applyToAssets: boolean;
+    loadingUsage: boolean;
+    applying: boolean;
+    usage: { assetsCount: number; checksCount: number; untaggedCount: number } | null;
+  } | null>(null);
 
   const canWrite = role === 'admin' || role === 'comissao';
 
@@ -145,30 +173,40 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
       );
       const matchingSession = matchingSessions[0];
 
+      // Deduplicate checks across sessions by assetId (newest session first)
+      const latestCheckByAsset = new Map<string, AuditCheck>();
+      matchingSessions.forEach((sess) => {
+        const chks = checksBySession[sess.id] || [];
+        chks.forEach((chk) => {
+          if (
+            chk.setor.toLowerCase() === sectorNameLower ||
+            sess.setorId === sector.id ||
+            sess.setorNome.toLowerCase() === sectorNameLower
+          ) {
+            const key = chk.assetId || chk.id;
+            if (!latestCheckByAsset.has(key)) {
+              latestCheckByAsset.set(key, chk);
+            }
+          }
+        });
+      });
+
       let localizadosQtd = 0;
       let finalizadosQtd = 0;
       let divergenciasQtd = 0;
       let naoLocalizadosQtd = 0;
-      if (matchingSession && checksBySession[matchingSession.id]) {
-        const checksForSector = checksBySession[matchingSession.id].filter(
-          (chk) =>
-            chk.setor.toLowerCase() === sectorNameLower ||
-            matchingSession.setorId === sector.id ||
-            matchingSession.setorNome.toLowerCase() === sectorNameLower,
-        );
-        checksForSector.forEach((chk) => {
-          if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
-            localizadosQtd += 1;
-            finalizadosQtd += 1;
-          } else if (chk.resultado === 'divergencia') {
-            localizadosQtd += 1;
-            divergenciasQtd += 1;
-          } else if (chk.resultado === 'nao_localizado') {
-            naoLocalizadosQtd += 1;
-            finalizadosQtd += 1;
-          }
-        });
-      }
+      latestCheckByAsset.forEach((chk) => {
+        if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
+          localizadosQtd += 1;
+          finalizadosQtd += 1;
+        } else if (chk.resultado === 'divergencia') {
+          localizadosQtd += 1;
+          divergenciasQtd += 1;
+        } else if (chk.resultado === 'nao_localizado') {
+          naoLocalizadosQtd += 1;
+          finalizadosQtd += 1;
+        }
+      });
 
       // Determine latest inventory year from audit sessions or activity reports
       let ultimoInventarioAno = '—';
@@ -265,6 +303,9 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
     setEditingId(null);
     setConfirmDeleteOpen(false);
     setDeleteMotivo('');
+    setEditingSubIndex(null);
+    setEditingSubValue('');
+    setLocActionState(null);
     setFormError(null);
     setCodigo('');
     setNome('');
@@ -282,6 +323,9 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
     setEditingId(sector.id);
     setConfirmDeleteOpen(false);
     setDeleteMotivo('');
+    setEditingSubIndex(null);
+    setEditingSubValue('');
+    setLocActionState(null);
     setFormError(null);
     setCodigo(sector.codigo);
     setNome(sector.nome);
@@ -317,7 +361,132 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
   };
 
   const handleRemoveSubSetor = (index: number) => {
-    setSubSetores((prev) => prev.filter((_, idx) => idx !== index));
+    const targetName = subSetores[index];
+    if (!targetName) return;
+    if (!editingId) {
+      setSubSetores((prev) => prev.filter((_, idx) => idx !== index));
+      return;
+    }
+    setFormError(null);
+    setEditingSubIndex(null);
+    setLocActionState({
+      action: 'delete',
+      index,
+      oldLocation: targetName,
+      applyToAssets: true,
+      loadingUsage: true,
+      applying: false,
+      usage: null,
+    });
+    void api
+      .getSectorLocationUsage(workspaceId, editingId, targetName)
+      .then((usage) => {
+        setLocActionState((prev) =>
+          prev && prev.action === 'delete' && prev.oldLocation === targetName
+            ? { ...prev, loadingUsage: false, usage }
+            : prev,
+        );
+      })
+      .catch((err) => {
+        setFormError(err instanceof Error ? err.message : 'Erro ao verificar bens do local.');
+        setLocActionState(null);
+      });
+  };
+
+  const handleStartEditSubSetor = (index: number) => {
+    setFormError(null);
+    setLocActionState(null);
+    setEditingSubIndex(index);
+    setEditingSubValue(subSetores[index] || '');
+  };
+
+  const handlePrepareRenameSubSetor = () => {
+    if (editingSubIndex === null) return;
+    const oldLocation = subSetores[editingSubIndex];
+    const cleanNew = editingSubValue.trim().slice(0, LIMITS.LOCALIZACAO_MAX);
+    if (!cleanNew) {
+      setFormError('Informe o novo nome para o local.');
+      return;
+    }
+    if (cleanNew.toLowerCase() === oldLocation.toLowerCase()) {
+      setEditingSubIndex(null);
+      setEditingSubValue('');
+      return;
+    }
+    if (
+      subSetores.some(
+        (s, idx) => idx !== editingSubIndex && s.trim().toLowerCase() === cleanNew.toLowerCase(),
+      )
+    ) {
+      setFormError(`Já existe um local chamado "${cleanNew}" neste setor.`);
+      return;
+    }
+    if (!editingId) {
+      setSubSetores((prev) => prev.map((s, idx) => (idx === editingSubIndex ? cleanNew : s)));
+      setEditingSubIndex(null);
+      setEditingSubValue('');
+      return;
+    }
+
+    setFormError(null);
+    setLocActionState({
+      action: 'rename',
+      index: editingSubIndex,
+      oldLocation,
+      newLocation: cleanNew,
+      applyToAssets: true,
+      loadingUsage: true,
+      applying: false,
+      usage: null,
+    });
+    void api
+      .getSectorLocationUsage(workspaceId, editingId, oldLocation)
+      .then((usage) => {
+        setLocActionState((prev) =>
+          prev && prev.action === 'rename' && prev.oldLocation === oldLocation
+            ? { ...prev, loadingUsage: false, usage }
+            : prev,
+        );
+      })
+      .catch((err) => {
+        setFormError(err instanceof Error ? err.message : 'Erro ao verificar bens do local.');
+        setLocActionState(null);
+      });
+  };
+
+  const handleConfirmLocationMutation = async () => {
+    if (!editingId || !locActionState) return;
+    setLocActionState((prev) => (prev ? { ...prev, applying: true } : null));
+    setFormError(null);
+    try {
+      const updated = await api.mutateSectorLocation(workspaceId, editingId, {
+        action: locActionState.action,
+        oldLocation: locActionState.oldLocation,
+        newLocation: locActionState.newLocation,
+        applyToAssets: locActionState.applyToAssets,
+      });
+
+      // Keep local subSetores synced with updated DB sector + any unsaved new items
+      setSubSetores((prev) => {
+        if (locActionState.action === 'delete') {
+          return prev.filter((_, idx) => idx !== locActionState.index);
+        }
+        return prev.map((s, idx) =>
+          idx === locActionState.index && locActionState.newLocation
+            ? locActionState.newLocation
+            : s,
+        );
+      });
+      onSectorUpdated?.(updated);
+      onLocationMutated?.();
+      void onRefreshChecks();
+      setEditingSubIndex(null);
+      setEditingSubValue('');
+      setLocActionState(null);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Erro ao atualizar local do setor.');
+      setLocActionState((prev) => (prev ? { ...prev, applying: false } : null));
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -468,7 +637,7 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
           <div className="p-12 text-center">
             <p className="text-sm font-semibold text-slate-900">Nenhum setor cadastrado</p>
             <p className="text-xs text-slate-500 mt-1">
-              Cadastre os setores para vincular diretores/responsáveis, sub-setores, bens e QR Codes.
+              Cadastre os setores para vincular diretores/responsáveis, sub-setores e bens patrimoniais.
             </p>
           </div>
         ) : (
@@ -652,23 +821,185 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
                 </p>
 
                 {subSetores.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 p-2.5 rounded-lg bg-[#F4F9F6] border border-[#C3E3CF] max-h-32 overflow-y-auto">
+                  <div className="mt-2.5 space-y-1.5 p-2.5 rounded-lg bg-[#F4F9F6] border border-[#C3E3CF] max-h-48 overflow-y-auto">
                     {subSetores.map((sub, idx) => (
-                      <span
+                      <div
                         key={`${sub}-${idx}`}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md"
                       >
-                        <span>{sub}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveSubSetor(idx)}
-                          className="text-slate-400 hover:text-red-700 cursor-pointer"
-                          title="Remover sub-setor"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
+                        {editingSubIndex === idx ? (
+                          <div className="flex-1 flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={LIMITS.LOCALIZACAO_MAX}
+                              value={editingSubValue}
+                              onChange={(e) => setEditingSubValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handlePrepareRenameSubSetor();
+                                } else if (e.key === 'Escape') {
+                                  setEditingSubIndex(null);
+                                  setEditingSubValue('');
+                                }
+                              }}
+                              className="flex-1 px-2 py-1 text-xs border border-[#006E3A] rounded focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={handlePrepareRenameSubSetor}
+                              className="p-1 text-[#006E3A] hover:bg-[#E8F5ED] rounded cursor-pointer"
+                              title="Confirmar edição do local"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSubIndex(null);
+                                setEditingSubValue('');
+                              }}
+                              className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                              title="Cancelar edição"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="truncate">{sub}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditSubSetor(idx)}
+                                className="p-1 text-slate-500 hover:text-[#006E3A] rounded hover:bg-[#E8F5ED] cursor-pointer"
+                                title="Editar nome do local"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSubSetor(idx)}
+                                className="p-1 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
+                                title="Excluir local"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     ))}
+                  </div>
+                )}
+
+                {locActionState && (
+                  <div
+                    className={`mt-2.5 p-3.5 rounded-xl border space-y-2.5 ${
+                      locActionState.action === 'delete'
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : 'bg-[#F4F9F6] border-[#C3E3CF] text-slate-900'
+                    }`}
+                  >
+                    {locActionState.loadingUsage ? (
+                      <div className="flex items-center gap-2 text-xs">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#006E3A]" />
+                        <span>Verificando bens e conferências vinculados ao local...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-start gap-2 text-xs">
+                          <AlertTriangle
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${
+                              locActionState.action === 'delete' ? 'text-amber-700' : 'text-[#006E3A]'
+                            }`}
+                          />
+                          <div className="space-y-1">
+                            <p className="font-bold">
+                              {locActionState.action === 'delete'
+                                ? `Confirmar exclusão do local "${locActionState.oldLocation}"`
+                                : `Renomear local "${locActionState.oldLocation}" para "${locActionState.newLocation}"`}
+                            </p>
+                            {locActionState.usage &&
+                            (locActionState.usage.assetsCount > 0 ||
+                              locActionState.usage.checksCount > 0 ||
+                              locActionState.usage.untaggedCount > 0) ? (
+                              <p className="text-[11px] leading-relaxed">
+                                {locActionState.action === 'delete' ? (
+                                  <>
+                                    <strong>Advertência:</strong> existem{' '}
+                                    <strong>{locActionState.usage.assetsCount} bem(ns)</strong>
+                                    {locActionState.usage.checksCount > 0
+                                      ? ` e ${locActionState.usage.checksCount} conferência(s)`
+                                      : ''}
+                                    {locActionState.usage.untaggedCount > 0
+                                      ? ` e ${locActionState.usage.untaggedCount} bem(ns) sem tombo`
+                                      : ''}{' '}
+                                    atribuído(s) a este local. Ao confirmar a exclusão, a conferência e localização do(s) bem(ns) ficará com <strong>local em branco</strong>.
+                                  </>
+                                ) : (
+                                  <>
+                                    Existem <strong>{locActionState.usage.assetsCount} bem(ns)</strong> e{' '}
+                                    <strong>{locActionState.usage.checksCount} conferência(s)</strong> atribuído(s) a este local.
+                                  </>
+                                )}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] opacity-80">
+                                Nenhum bem ou conferência vinculado a este local no momento.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {locActionState.action === 'rename' &&
+                          locActionState.usage &&
+                          (locActionState.usage.assetsCount > 0 ||
+                            locActionState.usage.checksCount > 0) && (
+                            <label className="flex items-center gap-2 text-[11px] font-medium cursor-pointer pl-6">
+                              <input
+                                type="checkbox"
+                                checked={locActionState.applyToAssets}
+                                onChange={(e) =>
+                                  setLocActionState((prev) =>
+                                    prev ? { ...prev, applyToAssets: e.target.checked } : null,
+                                  )
+                                }
+                                className="rounded border-slate-300 text-[#006E3A]"
+                              />
+                              Atualizar também o local dos bens e conferências vinculados para "{locActionState.newLocation}"
+                            </label>
+                          )}
+
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={locActionState.applying}
+                            onClick={() => setLocActionState(null)}
+                            className="px-3 py-1.5 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={locActionState.applying}
+                            onClick={() => void handleConfirmLocationMutation()}
+                            className={`px-3 py-1.5 text-[11px] font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 ${
+                              locActionState.action === 'delete'
+                                ? 'bg-red-700 hover:bg-red-800'
+                                : 'bg-[#006E3A] hover:bg-[#00572E]'
+                            }`}
+                          >
+                            {locActionState.applying
+                              ? 'Aplicando...'
+                              : locActionState.action === 'delete'
+                                ? 'Confirmar Exclusão do Local'
+                                : 'Confirmar Renomeação'}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

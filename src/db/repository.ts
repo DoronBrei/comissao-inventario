@@ -4,6 +4,7 @@ import { db } from './index.ts';
 import { ensureSchemaInitialized } from './schema-init.ts';
 import {
   activityReports,
+  assetTransfers,
   assets,
   auditChecks,
   auditLogs,
@@ -326,7 +327,11 @@ export async function joinWorkspaceViaLink(params: {
           ),
         )
         .limit(1);
-      validToken = Boolean(comm && tokensMatch(comm.shareToken, params.inviteToken));
+      validToken = Boolean(
+        comm &&
+          (tokensMatch(comm.shareToken, params.inviteToken) ||
+            tokensMatch(comm.stage2Token, params.inviteToken)),
+      );
     } else if (params.auditId) {
       const [session] = await db
         .select()
@@ -402,6 +407,7 @@ export async function getWorkspaceBootstrap(workspaceId: string, uid: string) {
       locationBuckets,
       classificationBuckets,
       allChecksRows,
+      transferRows,
     ] = await Promise.all([
       db.select().from(sectors).where(eq(sectors.workspaceId, workspaceId)).orderBy(asc(sectors.nome)),
       db.select().from(servidores).where(eq(servidores.workspaceId, workspaceId)).orderBy(asc(servidores.nome)),
@@ -451,17 +457,25 @@ export async function getWorkspaceBootstrap(workspaceId: string, uid: string) {
         .from(auditChecks)
         .where(eq(auditChecks.workspaceId, workspaceId))
         .orderBy(desc(auditChecks.checkedAt)),
+      db
+        .select()
+        .from(assetTransfers)
+        .where(eq(assetTransfers.workspaceId, workspaceId))
+        .orderBy(desc(assetTransfers.transferredAt)),
     ]);
 
     const ensuredCommissions = await Promise.all(
       commissionRows.map(async (c) => {
-        if (c.shareToken && c.shareToken.trim()) return c;
-        const nextToken = makeToken(24);
+        const needsShare = !(c.shareToken && c.shareToken.trim());
+        const needsStage2 = !(c.stage2Token && c.stage2Token.trim());
+        if (!needsShare && !needsStage2) return c;
+        const nextShare = needsShare ? makeToken(24) : c.shareToken || makeToken(24);
+        const nextStage2 = needsStage2 ? makeToken(24) : c.stage2Token || makeToken(24);
         await db
           .update(commissions)
-          .set({ shareToken: nextToken })
+          .set({ shareToken: nextShare, stage2Token: nextStage2 })
           .where(and(eq(commissions.id, c.id), eq(commissions.workspaceId, workspaceId)));
-        return { ...c, shareToken: nextToken };
+        return { ...c, shareToken: nextShare, stage2Token: nextStage2 };
       }),
     );
 
@@ -510,6 +524,10 @@ export async function getWorkspaceBootstrap(workspaceId: string, uid: string) {
       assetLocationBuckets: locationBuckets,
       assetClassificationBuckets: classificationBuckets,
       checksBySession,
+      assetTransfers: transferRows.map((t) => ({
+        ...t,
+        conferidoPor: normalizeServidorNome(t.conferidoPor),
+      })),
     };
   } catch (error) {
     if (error instanceof AppHttpError) throw error;
@@ -1146,6 +1164,225 @@ export async function addSectorLocation(
   }
 }
 
+export async function getSectorLocationUsage(
+  workspaceId: string,
+  uid: string,
+  sectorId: string,
+  locationName: string,
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const cleanLocation = (locationName || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    if (!cleanLocation) {
+      return { assetsCount: 0, checksCount: 0, untaggedCount: 0 };
+    }
+
+    const [sec] = await db
+      .select()
+      .from(sectors)
+      .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+      .limit(1);
+    if (!sec) {
+      throw new AppHttpError(404, 'Setor não encontrado.');
+    }
+
+    const [assetRows, checkRows, untaggedRows] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(assets)
+        .where(
+          and(
+            eq(assets.workspaceId, workspaceId),
+            or(eq(assets.setorId, sec.id), ilike(assets.setor, sec.nome)),
+            ilike(assets.localizacaoFisica, cleanLocation),
+          ),
+        ),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(auditChecks)
+        .where(
+          and(
+            eq(auditChecks.workspaceId, workspaceId),
+            ilike(auditChecks.setor, sec.nome),
+            ilike(auditChecks.localizacaoEncontrada, cleanLocation),
+          ),
+        ),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(untaggedAssets)
+        .where(
+          and(
+            eq(untaggedAssets.workspaceId, workspaceId),
+            or(eq(untaggedAssets.setorId, sec.id), ilike(untaggedAssets.setorNome, sec.nome)),
+            ilike(untaggedAssets.localizacaoFisica, cleanLocation),
+          ),
+        ),
+    ]);
+
+    return {
+      assetsCount: assetRows[0]?.count ?? 0,
+      checksCount: checkRows[0]?.count ?? 0,
+      untaggedCount: untaggedRows[0]?.count ?? 0,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getSectorLocationUsage failed:', error);
+    throw new AppHttpError(500, 'Erro ao verificar bens vinculados ao local.', { cause: error });
+  }
+}
+
+export async function mutateSectorLocation(
+  workspaceId: string,
+  uid: string,
+  sectorId: string,
+  input: {
+    action: 'rename' | 'delete';
+    oldLocation: string;
+    newLocation?: string;
+    applyToAssets?: boolean;
+    actorEmail?: string;
+  },
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, true);
+    const cleanOld = (input.oldLocation || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    const cleanNew = (input.newLocation || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    if (!cleanOld) {
+      throw new AppHttpError(400, 'Local original inválido.');
+    }
+    if (input.action === 'rename' && !cleanNew) {
+      throw new AppHttpError(400, 'Informe o novo nome do local.');
+    }
+
+    const [sec] = await db
+      .select()
+      .from(sectors)
+      .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+      .limit(1);
+    if (!sec) {
+      throw new AppHttpError(404, 'Setor não encontrado.');
+    }
+
+    const currentSubs = Array.isArray(sec.subSetores) ? sec.subSetores : [];
+    const oldLower = cleanOld.toLowerCase();
+
+    let nextSubs: string[];
+    if (input.action === 'delete') {
+      nextSubs = currentSubs.filter((s) => s.trim().toLowerCase() !== oldLower);
+    } else {
+      const seen = new Set<string>();
+      nextSubs = [];
+      for (const s of currentSubs) {
+        const val = s.trim().toLowerCase() === oldLower ? cleanNew : s.trim();
+        if (!val) continue;
+        const key = val.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          nextSubs.push(val);
+        }
+      }
+      if (!seen.has(cleanNew.toLowerCase())) {
+        nextSubs.push(cleanNew);
+      }
+    }
+
+    const nextPadrao =
+      (sec.localizacaoPadrao || '').trim().toLowerCase() === oldLower
+        ? input.action === 'rename'
+          ? cleanNew
+          : nextSubs[0] || ''
+        : sec.localizacaoPadrao || '';
+
+    const targetValueForLinked =
+      input.action === 'delete'
+        ? ''
+        : input.applyToAssets === false
+          ? ''
+          : cleanNew;
+
+    const updated = await db.transaction(async (tx) => {
+      const [updSector] = await tx
+        .update(sectors)
+        .set({
+          subSetores: nextSubs.slice(0, 200),
+          localizacaoPadrao: nextPadrao.slice(0, 160),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+        .returning();
+
+      await tx
+        .update(assets)
+        .set({
+          localizacaoFisica: targetValueForLinked,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(assets.workspaceId, workspaceId),
+            or(eq(assets.setorId, sec.id), ilike(assets.setor, sec.nome)),
+            ilike(assets.localizacaoFisica, cleanOld),
+          ),
+        );
+
+      await tx
+        .update(auditChecks)
+        .set({
+          localizacaoEncontrada: targetValueForLinked,
+        })
+        .where(
+          and(
+            eq(auditChecks.workspaceId, workspaceId),
+            ilike(auditChecks.setor, sec.nome),
+            ilike(auditChecks.localizacaoEncontrada, cleanOld),
+          ),
+        );
+
+      await tx
+        .update(untaggedAssets)
+        .set({
+          localizacaoFisica: targetValueForLinked,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(untaggedAssets.workspaceId, workspaceId),
+            or(eq(untaggedAssets.setorId, sec.id), ilike(untaggedAssets.setorNome, sec.nome)),
+            ilike(untaggedAssets.localizacaoFisica, cleanOld),
+          ),
+        );
+
+      await tx.insert(auditLogs).values({
+        id: makeId('audlog'),
+        workspaceId,
+        entityType: 'sector',
+        entityId: sec.id,
+        entityLabel: `${sec.codigo} — ${sec.nome}`,
+        action: input.action === 'delete' ? 'DELETE_SECTOR_LOCATION' : 'RENAME_SECTOR_LOCATION',
+        actorUid: uid,
+        actorEmail: (input.actorEmail || '').trim().slice(0, 180),
+        motivo:
+          input.action === 'delete'
+            ? `Local "${cleanOld}" excluído do setor "${sec.nome}".`
+            : `Local "${cleanOld}" alterado para "${cleanNew}" no setor "${sec.nome}".`,
+        details: {
+          oldLocation: cleanOld,
+          newLocation: input.action === 'rename' ? cleanNew : '',
+          linkedLocalValue: targetValueForLinked,
+        },
+      });
+
+      return updSector;
+    });
+
+    return updated;
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('mutateSectorLocation failed:', error);
+    throw new AppHttpError(500, 'Erro ao atualizar local do setor.', { cause: error });
+  }
+}
+
 export async function deleteSector(
   workspaceId: string,
   uid: string,
@@ -1437,13 +1674,16 @@ export async function createCommission(
 ) {
   try {
     await assertWorkspaceAccess(workspaceId, uid, true);
+    const cleanAno = (input.ano || '').slice(0, 10) || String(new Date().getFullYear());
+    const cleanNome =
+      (input.nome || '').trim().slice(0, 160) || `Comissão Patrimonial ${cleanAno}`;
     const [created] = await db
       .insert(commissions)
       .values({
         id: makeId('com'),
         workspaceId,
-        ano: (input.ano || '').slice(0, 10),
-        nome: input.nome.trim().slice(0, 160),
+        ano: cleanAno,
+        nome: cleanNome,
         portaria: (input.portaria || '').trim().slice(0, 80),
         presidenteNome: normalizeServidorNome(input.presidenteNome).slice(0, 120),
         presidenteId: (input.presidenteId || '').slice(0, 128),
@@ -1456,6 +1696,8 @@ export async function createCommission(
         objetivo: (input.objetivo || '').trim().slice(0, 500),
         status: input.status || 'ativa',
         shareToken: makeToken(24),
+        stage2Token: makeToken(24),
+        stage2Waivers: {},
         createdBy: uid,
       })
       .returning();
@@ -2287,6 +2529,7 @@ async function verifySessionToken(
   sessionId: string,
   token: string,
   requireOpen = false,
+  allowStage2Token = false,
 ) {
   await ensureSchemaInitialized();
   const cleanToken = (token || '').trim();
@@ -2305,7 +2548,10 @@ async function verifySessionToken(
   let authorized = tokensMatch(session.shareToken, cleanToken);
   if (!authorized && session.commissionId) {
     const [comm] = await db
-      .select({ shareToken: commissions.shareToken })
+      .select({
+        shareToken: commissions.shareToken,
+        stage2Token: commissions.stage2Token,
+      })
       .from(commissions)
       .where(
         and(
@@ -2314,8 +2560,12 @@ async function verifySessionToken(
         ),
       )
       .limit(1);
-    if (comm && tokensMatch(comm.shareToken, cleanToken)) {
-      authorized = true;
+    if (comm) {
+      if (tokensMatch(comm.shareToken, cleanToken)) {
+        authorized = true;
+      } else if (allowStage2Token && tokensMatch(comm.stage2Token, cleanToken)) {
+        authorized = true;
+      }
     }
   }
 
@@ -2817,70 +3067,81 @@ export async function getPublicAuditBootstrap(params: {
       const isAllSectors =
         !session.setorNome || session.setorNome.trim().toLowerCase() === 'todos os setores';
 
-      const [sectorRows, commRows, srvRows, assetRows, checkRows, untaggedRows] = await Promise.all([
-        db.select().from(sectors).where(eq(sectors.workspaceId, workspaceId)).orderBy(asc(sectors.nome)),
-        db
-          .select({
-            id: commissions.id,
-            ano: commissions.ano,
-            nome: commissions.nome,
-            portaria: commissions.portaria,
-            presidenteNome: commissions.presidenteNome,
-            membrosNomes: commissions.membrosNomes,
-            status: commissions.status,
-            createdBy: commissions.createdBy,
-          })
-          .from(commissions)
-          .where(eq(commissions.workspaceId, workspaceId))
-          .orderBy(desc(commissions.createdAt)),
-        db
-          .select({
-            id: servidores.id,
-            matricula: servidores.matricula,
-            nome: servidores.nome,
-            qra: servidores.qra,
-            unidade: servidores.unidade,
-            createdBy: servidores.createdBy,
-          })
-          .from(servidores)
-          .where(eq(servidores.workspaceId, workspaceId))
-          .orderBy(asc(servidores.nome)),
-        isAllSectors
-          ? db
-              .select()
-              .from(assets)
-              .where(eq(assets.workspaceId, workspaceId))
-              .orderBy(asc(assets.tombo))
-          : db
-              .select()
-              .from(assets)
-              .where(
-                and(
-                  eq(assets.workspaceId, workspaceId),
-                  session.setorId
-                    ? or(eq(assets.setorId, session.setorId), ilike(assets.setor, session.setorNome))
-                    : ilike(assets.setor, session.setorNome),
-                ),
-              )
-              .orderBy(asc(assets.tombo)),
-        db
-          .select()
-          .from(auditChecks)
-          .where(
-            and(eq(auditChecks.workspaceId, workspaceId), eq(auditChecks.sessionId, session.id)),
-          )
-          .orderBy(desc(auditChecks.checkedAt)),
-        db
-          .select()
-          .from(untaggedAssets)
-          .where(
-            and(
-              eq(untaggedAssets.workspaceId, workspaceId),
-              eq(untaggedAssets.sessionId, session.id),
-            ),
-          )
-          .orderBy(desc(untaggedAssets.createdAt)),
-      ]);
+      const [sectorRows, commRows, srvRows, assetRows, checkRows, untaggedRows, transferRows] =
+        await Promise.all([
+          db.select().from(sectors).where(eq(sectors.workspaceId, workspaceId)).orderBy(asc(sectors.nome)),
+          db
+            .select({
+              id: commissions.id,
+              ano: commissions.ano,
+              nome: commissions.nome,
+              portaria: commissions.portaria,
+              presidenteNome: commissions.presidenteNome,
+              membrosNomes: commissions.membrosNomes,
+              status: commissions.status,
+              createdBy: commissions.createdBy,
+            })
+            .from(commissions)
+            .where(eq(commissions.workspaceId, workspaceId))
+            .orderBy(desc(commissions.createdAt)),
+          db
+            .select({
+              id: servidores.id,
+              matricula: servidores.matricula,
+              nome: servidores.nome,
+              qra: servidores.qra,
+              unidade: servidores.unidade,
+              createdBy: servidores.createdBy,
+            })
+            .from(servidores)
+            .where(eq(servidores.workspaceId, workspaceId))
+            .orderBy(asc(servidores.nome)),
+          isAllSectors
+            ? db
+                .select()
+                .from(assets)
+                .where(eq(assets.workspaceId, workspaceId))
+                .orderBy(asc(assets.tombo))
+            : db
+                .select()
+                .from(assets)
+                .where(
+                  and(
+                    eq(assets.workspaceId, workspaceId),
+                    session.setorId
+                      ? or(eq(assets.setorId, session.setorId), ilike(assets.setor, session.setorNome))
+                      : ilike(assets.setor, session.setorNome),
+                  ),
+                )
+                .orderBy(asc(assets.tombo)),
+          db
+            .select()
+            .from(auditChecks)
+            .where(
+              and(eq(auditChecks.workspaceId, workspaceId), eq(auditChecks.sessionId, session.id)),
+            )
+            .orderBy(desc(auditChecks.checkedAt)),
+          db
+            .select()
+            .from(untaggedAssets)
+            .where(
+              and(
+                eq(untaggedAssets.workspaceId, workspaceId),
+                eq(untaggedAssets.sessionId, session.id),
+              ),
+            )
+            .orderBy(desc(untaggedAssets.createdAt)),
+          db
+            .select()
+            .from(assetTransfers)
+            .where(
+              and(
+                eq(assetTransfers.workspaceId, workspaceId),
+                eq(assetTransfers.sessionId, session.id),
+              ),
+            )
+            .orderBy(desc(assetTransfers.transferredAt)),
+        ]);
 
       const matchedSector =
         sectorRows.find((s) => session.setorId && s.id === session.setorId) ||
@@ -2902,6 +3163,7 @@ export async function getPublicAuditBootstrap(params: {
         assets: assetRows,
         checks: checkRows,
         untaggedAssets: untaggedRows,
+        transfers: transferRows,
       };
     }
 
@@ -2956,7 +3218,7 @@ export async function publicGetAuditChecks(params: {
   token: string;
 }) {
   try {
-    await verifySessionToken(params.workspaceId, params.sessionId, params.token, false);
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, false, true);
     return await db
       .select()
       .from(auditChecks)
@@ -3243,6 +3505,7 @@ export async function publicValidateAuditCheckStage2(params: {
       params.sessionId,
       params.token,
       true,
+      true,
     );
     const res = await validateAuditCheckStage2Internal({
       workspaceId: params.workspaceId,
@@ -3505,6 +3768,27 @@ async function verifyCommissionToken(
   return comm;
 }
 
+async function verifyCommissionStage2Token(
+  workspaceId: string,
+  commissionId: string,
+  token: string,
+) {
+  await ensureSchemaInitialized();
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) {
+    throw new AppHttpError(403, 'Token da 2ª etapa ausente.');
+  }
+  const [comm] = await db
+    .select()
+    .from(commissions)
+    .where(and(eq(commissions.id, commissionId), eq(commissions.workspaceId, workspaceId)))
+    .limit(1);
+  if (!comm || !tokensMatch(comm.stage2Token, cleanToken)) {
+    throw new AppHttpError(403, 'Link da 2ª etapa inválido ou não autorizado.');
+  }
+  return comm;
+}
+
 export async function getPublicCommissionBootstrap(params: {
   workspaceId: string;
   commissionId: string;
@@ -3580,6 +3864,7 @@ export async function getPublicCommissionBootstrap(params: {
       commission: {
         ...comm,
         shareToken: '',
+        stage2Token: '',
         presidenteNome: normalizeServidorNome(comm.presidenteNome),
         membrosNomes: Array.isArray(comm.membrosNomes)
           ? comm.membrosNomes.map((m) => normalizeServidorNome(m))
@@ -3602,14 +3887,210 @@ export async function getPublicCommissionBootstrap(params: {
   }
 }
 
+export async function getPublicStage2Bootstrap(params: {
+  workspaceId: string;
+  commissionId: string;
+  token: string;
+}) {
+  try {
+    const comm = await verifyCommissionStage2Token(
+      params.workspaceId,
+      params.commissionId,
+      params.token,
+    );
+    const [ws] = await db
+      .select({ id: workspaces.id, name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, params.workspaceId))
+      .limit(1);
+    if (!ws) throw new AppHttpError(404, 'Base patrimonial não encontrada.');
+
+    const [sectorRows, srvRows, locationBuckets, sessionRows, allChecksRows] = await Promise.all([
+      db
+        .select()
+        .from(sectors)
+        .where(eq(sectors.workspaceId, params.workspaceId))
+        .orderBy(asc(sectors.nome)),
+      db
+        .select({
+          id: servidores.id,
+          matricula: servidores.matricula,
+          nome: servidores.nome,
+          qra: servidores.qra,
+          unidade: servidores.unidade,
+          createdBy: servidores.createdBy,
+        })
+        .from(servidores)
+        .where(eq(servidores.workspaceId, params.workspaceId))
+        .orderBy(asc(servidores.nome)),
+      db
+        .select({
+          setorId: sql<string>`coalesce(${assets.setorId}, '')`,
+          setor: assets.setor,
+          localizacaoFisica: sql<string>`coalesce(${assets.localizacaoFisica}, '')`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(assets)
+        .where(eq(assets.workspaceId, params.workspaceId))
+        .groupBy(assets.setorId, assets.setor, assets.localizacaoFisica),
+      db
+        .select()
+        .from(auditSessions)
+        .where(
+          and(
+            eq(auditSessions.workspaceId, params.workspaceId),
+            eq(auditSessions.commissionId, comm.id),
+          ),
+        )
+        .orderBy(desc(auditSessions.updatedAt)),
+      db
+        .select()
+        .from(auditChecks)
+        .where(eq(auditChecks.workspaceId, params.workspaceId))
+        .orderBy(desc(auditChecks.checkedAt)),
+    ]);
+
+    const checksBySession: Record<string, typeof allChecksRows> = {};
+    for (const chk of allChecksRows) {
+      if (!checksBySession[chk.sessionId]) checksBySession[chk.sessionId] = [];
+      checksBySession[chk.sessionId].push(chk);
+    }
+
+    return {
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      commission: {
+        ...comm,
+        shareToken: '',
+        stage2Token: '',
+        presidenteNome: normalizeServidorNome(comm.presidenteNome),
+        membrosNomes: Array.isArray(comm.membrosNomes)
+          ? comm.membrosNomes.map((m) => normalizeServidorNome(m))
+          : [],
+      },
+      sectors: sectorRows.map((s) => ({ ...s, qrToken: '' })),
+      servidores: srvRows.map((s) => ({
+        ...s,
+        nome: normalizeServidorNome(s.nome),
+        qra: normalizeServidorQra(s.qra),
+      })),
+      assetLocationBuckets: locationBuckets,
+      auditSessions: sessionRows.map((s) => ({ ...s, shareToken: '' })),
+      checksBySession,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getPublicStage2Bootstrap failed:', error);
+    throw new AppHttpError(500, 'Erro ao carregar portal da 2ª etapa.', { cause: error });
+  }
+}
+
+export async function setCommissionSectorStage2Waiver(params: {
+  workspaceId: string;
+  uid: string;
+  actorEmail?: string;
+  commissionId: string;
+  sectorId: string;
+  waived: boolean;
+  motivo?: string;
+  waivedBy?: string;
+}) {
+  try {
+    await assertWorkspaceAccess(params.workspaceId, params.uid, true);
+    const [comm] = await db
+      .select()
+      .from(commissions)
+      .where(
+        and(
+          eq(commissions.id, params.commissionId),
+          eq(commissions.workspaceId, params.workspaceId),
+        ),
+      )
+      .limit(1);
+    if (!comm) throw new AppHttpError(404, 'Comissão não encontrada.');
+
+    const [sec] = await db
+      .select()
+      .from(sectors)
+      .where(and(eq(sectors.id, params.sectorId), eq(sectors.workspaceId, params.workspaceId)))
+      .limit(1);
+    if (!sec) throw new AppHttpError(404, 'Setor não encontrado.');
+
+    const currentWaivers =
+      comm.stage2Waivers && typeof comm.stage2Waivers === 'object' ? { ...comm.stage2Waivers } : {};
+
+    const cleanMotivo = (params.motivo || '').trim().slice(0, 400);
+    const cleanWaivedBy = normalizeServidorNome(params.waivedBy || params.actorEmail || 'Gestor').slice(
+      0,
+      120,
+    );
+
+    if (params.waived) {
+      currentWaivers[sec.id] = {
+        waived: true,
+        motivo: cleanMotivo || 'Dispensa da 2ª etapa registrada pelo gestor.',
+        waivedBy: cleanWaivedBy,
+        waivedAt: new Date().toISOString(),
+      };
+    } else {
+      delete currentWaivers[sec.id];
+    }
+
+    const updated = await db.transaction(async (tx) => {
+      const [upd] = await tx
+        .update(commissions)
+        .set({
+          stage2Waivers: currentWaivers,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(commissions.id, comm.id),
+            eq(commissions.workspaceId, params.workspaceId),
+          ),
+        )
+        .returning();
+
+      await tx.insert(auditLogs).values({
+        id: makeId('audlog'),
+        workspaceId: params.workspaceId,
+        entityType: 'commission',
+        entityId: comm.id,
+        entityLabel: `${comm.ano || ''} — ${sec.nome}`.trim(),
+        action: params.waived ? 'WAIVE_STAGE2' : 'RESTORE_STAGE2',
+        actorUid: params.uid,
+        actorEmail: (params.actorEmail || '').trim().slice(0, 180),
+        motivo: params.waived
+          ? cleanMotivo || `2ª etapa dispensada para o setor ${sec.nome}.`
+          : `2ª etapa reativada para o setor ${sec.nome}.`,
+        details: {
+          commissionId: comm.id,
+          sectorId: sec.id,
+          sectorNome: sec.nome,
+          waived: params.waived,
+        },
+      });
+
+      return upd;
+    });
+
+    return updated;
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('setCommissionSectorStage2Waiver failed:', error);
+    throw new AppHttpError(500, 'Erro ao atualizar dispensa da 2ª etapa.', { cause: error });
+  }
+}
+
 async function openCommissionSectorAuditInternal(params: {
   workspaceId: string;
   commission: typeof commissions.$inferSelect;
   sectorId: string;
   responsavelNome: string;
+  integrantesNomes?: string[];
   actorUid: string;
 }) {
-  const { workspaceId, commission, sectorId, responsavelNome, actorUid } = params;
+  const { workspaceId, commission, sectorId, responsavelNome, integrantesNomes, actorUid } = params;
   const [sec] = await db
     .select()
     .from(sectors)
@@ -3622,6 +4103,9 @@ async function openCommissionSectorAuditInternal(params: {
   const cleanResp = normalizeServidorNome(responsavelNome || commission.presidenteNome || 'Comissão').slice(
     0,
     120,
+  );
+  const cleanTeam = sanitizeMembersList(integrantesNomes || [], cleanResp).map((n) =>
+    normalizeServidorNome(n),
   );
 
   // Find existing session for this commission + sector (prefer active, fallback most recent)
@@ -3652,16 +4136,36 @@ async function openCommissionSectorAuditInternal(params: {
         setorId: sec.id,
         setorNome: sec.nome.slice(0, 120),
         responsavelEquipe: cleanResp,
-        integrantesNomes: [],
+        integrantesNomes: cleanTeam,
         shareToken: makeToken(24),
         status: 'ativa',
         createdBy: actorUid,
       })
       .returning();
     session = created;
+  } else {
+    const existingMembers = Array.isArray(session.integrantesNomes) ? session.integrantesNomes : [];
+    const extraCandidates = [...existingMembers, ...cleanTeam];
+    if (cleanResp.toLowerCase() !== (session.responsavelEquipe || '').trim().toLowerCase()) {
+      extraCandidates.push(cleanResp);
+    }
+    const mergedTeam = sanitizeMembersList(extraCandidates, session.responsavelEquipe).map((n) =>
+      normalizeServidorNome(n),
+    );
+    if (JSON.stringify(mergedTeam) !== JSON.stringify(existingMembers)) {
+      const [updatedSess] = await db
+        .update(auditSessions)
+        .set({
+          integrantesNomes: mergedTeam,
+          updatedAt: new Date(),
+        })
+        .where(eq(auditSessions.id, session.id))
+        .returning();
+      if (updatedSess) session = updatedSess;
+    }
   }
 
-  const [assetRows, checkRows, untaggedRows] = await Promise.all([
+  const [assetRows, checkRows, untaggedRows, transferRows] = await Promise.all([
     db
       .select()
       .from(assets)
@@ -3682,6 +4186,11 @@ async function openCommissionSectorAuditInternal(params: {
       .from(untaggedAssets)
       .where(and(eq(untaggedAssets.workspaceId, workspaceId), eq(untaggedAssets.sessionId, session.id)))
       .orderBy(desc(untaggedAssets.createdAt)),
+    db
+      .select()
+      .from(assetTransfers)
+      .where(and(eq(assetTransfers.workspaceId, workspaceId), eq(assetTransfers.sessionId, session.id)))
+      .orderBy(desc(assetTransfers.transferredAt)),
   ]);
 
   return {
@@ -3690,6 +4199,7 @@ async function openCommissionSectorAuditInternal(params: {
     assets: assetRows,
     checks: checkRows,
     untaggedAssets: untaggedRows,
+    transfers: transferRows,
   };
 }
 
@@ -3699,6 +4209,7 @@ export async function openCommissionSectorAudit(params: {
   commissionId: string;
   sectorId: string;
   responsavelNome: string;
+  integrantesNomes?: string[];
 }) {
   try {
     await assertWorkspaceAccess(params.workspaceId, params.uid, false);
@@ -3716,6 +4227,7 @@ export async function openCommissionSectorAudit(params: {
       commission: comm,
       sectorId: params.sectorId,
       responsavelNome: params.responsavelNome,
+      integrantesNomes: params.integrantesNomes,
       actorUid: params.uid,
     });
   } catch (error) {
@@ -3731,6 +4243,7 @@ export async function publicOpenCommissionSectorAudit(params: {
   sectorId: string;
   token: string;
   responsavelNome: string;
+  integrantesNomes?: string[];
 }) {
   try {
     const comm = await verifyCommissionToken(
@@ -3743,6 +4256,7 @@ export async function publicOpenCommissionSectorAudit(params: {
       commission: comm,
       sectorId: params.sectorId,
       responsavelNome: params.responsavelNome,
+      integrantesNomes: params.integrantesNomes,
       actorUid: 'link-publico',
     });
     return {
@@ -3751,6 +4265,7 @@ export async function publicOpenCommissionSectorAudit(params: {
       assets: res.assets,
       checks: res.checks,
       untaggedAssets: res.untaggedAssets,
+      transfers: res.transfers,
     };
   } catch (error) {
     if (error instanceof AppHttpError) throw error;
@@ -3758,4 +4273,481 @@ export async function publicOpenCommissionSectorAudit(params: {
     throw new AppHttpError(500, 'Erro ao iniciar auditoria do setor pelo link.', { cause: error });
   }
 }
+
+export async function getWorkspaceUntaggedAssets(workspaceId: string, uid: string) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    return await db
+      .select()
+      .from(untaggedAssets)
+      .where(eq(untaggedAssets.workspaceId, workspaceId))
+      .orderBy(desc(untaggedAssets.createdAt));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getWorkspaceUntaggedAssets failed:', error);
+    throw new AppHttpError(500, 'Erro ao consultar bens sem tombo do sistema.', { cause: error });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Sector Tombo Lookup & Atomic Transfer During Field Audit
+// ---------------------------------------------------------------------------
+
+async function lookupAssetCrossSectorInternal(params: {
+  workspaceId: string;
+  query: string;
+  excludeSectorId?: string;
+  excludeSectorName?: string;
+}) {
+  const clean = (params.query || '').trim().slice(0, 60);
+  const norm = normalizeTombo(clean);
+  if (!clean || norm.length < 2) return [];
+
+  const rows = await db
+    .select()
+    .from(assets)
+    .where(
+      and(
+        eq(assets.workspaceId, params.workspaceId),
+        or(
+          eq(assets.tomboNormalized, norm),
+          ilike(assets.tombo, `%${clean}%`),
+          ilike(assets.tomboNormalized, `%${norm}%`),
+        ),
+      ),
+    )
+    .limit(40);
+
+  const exclId = (params.excludeSectorId || '').trim();
+  const exclNameLower = (params.excludeSectorName || '').trim().toLowerCase();
+
+  const filtered = rows.filter((a) => {
+    if (exclId && a.setorId === exclId) return false;
+    if (exclNameLower && exclNameLower !== 'todos os setores') {
+      if ((a.setor || '').trim().toLowerCase() === exclNameLower) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const aExact = a.tomboNormalized === norm ? 0 : 1;
+    const bExact = b.tomboNormalized === norm ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+    return a.tombo.localeCompare(b.tombo, 'pt-BR');
+  });
+
+  return filtered.slice(0, 15);
+}
+
+export async function lookupAssetCrossSector(params: {
+  workspaceId: string;
+  uid: string;
+  query: string;
+  excludeSectorId?: string;
+  excludeSectorName?: string;
+}) {
+  try {
+    await assertWorkspaceAccess(params.workspaceId, params.uid, false);
+    return await lookupAssetCrossSectorInternal({
+      workspaceId: params.workspaceId,
+      query: params.query,
+      excludeSectorId: params.excludeSectorId,
+      excludeSectorName: params.excludeSectorName,
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('lookupAssetCrossSector failed:', error);
+    throw new AppHttpError(500, 'Erro ao pesquisar tombo em outros setores.', { cause: error });
+  }
+}
+
+export async function publicLookupAssetCrossSector(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  query: string;
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      false,
+    );
+    return await lookupAssetCrossSectorInternal({
+      workspaceId: params.workspaceId,
+      query: params.query,
+      excludeSectorId: session.setorId || '',
+      excludeSectorName: session.setorNome || '',
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicLookupAssetCrossSector failed:', error);
+    throw new AppHttpError(500, 'Erro ao pesquisar tombo em outros setores.', { cause: error });
+  }
+}
+
+async function confirmCrossSectorTransferInternal(params: {
+  workspaceId: string;
+  session: typeof auditSessions.$inferSelect;
+  actorUid: string;
+  actorEmail?: string;
+  input: {
+    assetId: string;
+    localDestino: string;
+    estadoBem?: string;
+    statusBem?: string;
+    conferidoPor?: string;
+    observacao?: string;
+  };
+}) {
+  const { workspaceId, session, actorUid, actorEmail, input } = params;
+  const cleanAssetId = (input.assetId || '').trim();
+  const cleanLocalDestino = (input.localDestino || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+  if (!cleanAssetId) {
+    throw new AppHttpError(400, 'Informe o bem patrimonial a ser transferido.');
+  }
+  if (!cleanLocalDestino) {
+    throw new AppHttpError(
+      400,
+      'Selecione ou crie a sublocalização (local/sala) de destino antes de confirmar a transferência.',
+    );
+  }
+
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.id, cleanAssetId), eq(assets.workspaceId, workspaceId)))
+    .limit(1);
+  if (!asset) {
+    throw new AppHttpError(404, 'Bem patrimonial não encontrado no banco de dados.');
+  }
+
+  const sectorRows = session.setorId
+    ? await db
+        .select()
+        .from(sectors)
+        .where(and(eq(sectors.id, session.setorId), eq(sectors.workspaceId, workspaceId)))
+        .limit(1)
+    : await db
+        .select()
+        .from(sectors)
+        .where(and(eq(sectors.workspaceId, workspaceId), ilike(sectors.nome, session.setorNome)))
+        .limit(1);
+
+  const targetSector = sectorRows[0] || null;
+  const targetSectorId = targetSector?.id || session.setorId || '';
+  const targetSectorName = (targetSector?.nome || session.setorNome || '').trim().slice(0, 120);
+  if (!targetSectorName || targetSectorName.toLowerCase() === 'todos os setores') {
+    throw new AppHttpError(400, 'Setor de destino da conferência não definido.');
+  }
+
+  const sameSectorById = Boolean(targetSectorId && asset.setorId && asset.setorId === targetSectorId);
+  const sameSectorByName =
+    (asset.setor || '').trim().toLowerCase() === targetSectorName.toLowerCase();
+  if (sameSectorById || sameSectorByName) {
+    throw new AppHttpError(400, 'Este bem já pertence ao setor atualmente auditado.');
+  }
+
+  const cleanEstado = sanitizeEstado(input.estadoBem ?? asset.estadoBem);
+  const cleanStatusBem = sanitizeStatusBem(input.statusBem ?? asset.statusBem);
+  const cleanAuditor = normalizeServidorNome(input.conferidoPor || session.responsavelEquipe || 'Auditor').slice(
+    0,
+    120,
+  );
+  const userObs = (input.observacao || '').trim().slice(0, 260);
+  const originLabel = `${asset.setor}${asset.localizacaoFisica ? ` (${asset.localizacaoFisica})` : ''}`;
+  const destLabel = `${targetSectorName} (${cleanLocalDestino})`;
+  const transferCheckObs = (
+    userObs
+      ? `Transferido de ${originLabel} para ${destLabel}. Obs.: ${userObs}`
+      : `Transferido na conferência in loco de ${originLabel} para ${destLabel}.`
+  ).slice(0, 400);
+
+  const checkId = `${session.id}_${asset.id}`;
+  const transferId = makeId('trf');
+
+  const txRes = await db.transaction(async (tx) => {
+    const [updatedAsset] = await tx
+      .update(assets)
+      .set({
+        setor: targetSectorName,
+        setorId: targetSectorId,
+        localizacaoFisica: cleanLocalDestino,
+        estadoBem: cleanEstado,
+        statusBem: cleanStatusBem,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(assets.id, asset.id), eq(assets.workspaceId, workspaceId)))
+      .returning();
+
+    const [savedCheck] = await tx
+      .insert(auditChecks)
+      .values({
+        id: checkId,
+        workspaceId,
+        sessionId: session.id,
+        assetId: asset.id,
+        tombo: asset.tombo.slice(0, 60),
+        descricao: asset.descricao.slice(0, 300),
+        setor: targetSectorName,
+        localizacaoEncontrada: cleanLocalDestino,
+        estadoBem: cleanEstado,
+        statusBem: cleanStatusBem,
+        resultado: 'conferido',
+        conferidoPor: cleanAuditor,
+        conferidoUid: actorUid,
+        observacao: transferCheckObs,
+        checkedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [auditChecks.sessionId, auditChecks.assetId],
+        set: {
+          setor: targetSectorName,
+          localizacaoEncontrada: cleanLocalDestino,
+          estadoBem: cleanEstado,
+          statusBem: cleanStatusBem,
+          resultado: 'conferido',
+          conferidoPor: cleanAuditor,
+          conferidoUid: actorUid,
+          observacao: transferCheckObs,
+          checkedAt: new Date(),
+          validadoEtapa2: false,
+          validadoPor: '',
+          validadoUid: '',
+          validadoEm: null,
+          observacaoEtapa2: '',
+        },
+      })
+      .returning();
+
+    const [transferRecord] = await tx
+      .insert(assetTransfers)
+      .values({
+        id: transferId,
+        workspaceId,
+        sessionId: session.id,
+        commissionId: session.commissionId || '',
+        commissionNome: session.commissionNome || '',
+        assetId: asset.id,
+        tombo: asset.tombo.slice(0, 60),
+        descricao: asset.descricao.slice(0, 300),
+        setorOrigemId: asset.setorId || '',
+        setorOrigemNome: asset.setor.slice(0, 120),
+        localOrigem: (asset.localizacaoFisica || '').slice(0, 160),
+        setorDestinoId: targetSectorId,
+        setorDestinoNome: targetSectorName,
+        localDestino: cleanLocalDestino,
+        estadoBem: cleanEstado,
+        statusBem: cleanStatusBem,
+        conferidoPor: cleanAuditor,
+        conferidoUid: actorUid,
+        observacao: userObs || 'Localizado fisicamente durante conferência in loco.',
+      })
+      .returning();
+
+    await tx.insert(auditLogs).values({
+      id: makeId('audlog'),
+      workspaceId,
+      entityType: 'asset',
+      entityId: asset.id,
+      entityLabel: `${asset.tombo} — ${asset.descricao.slice(0, 80)}`,
+      action: 'TRANSFER_ASSET',
+      actorUid,
+      actorEmail: (actorEmail || cleanAuditor).slice(0, 180),
+      motivo: transferCheckObs,
+      details: {
+        transferId,
+        tombo: asset.tombo,
+        setorOrigem: asset.setor,
+        localOrigem: asset.localizacaoFisica || '',
+        setorDestino: targetSectorName,
+        localDestino: cleanLocalDestino,
+        commissionId: session.commissionId || '',
+        sessionId: session.id,
+      },
+    });
+
+    await tx
+      .update(auditSessions)
+      .set({ updatedAt: new Date() })
+      .where(eq(auditSessions.id, session.id));
+
+    return { transfer: transferRecord, check: savedCheck, updatedAsset };
+  });
+
+  const updatedSector = await appendSectorLocationIfMissing(
+    workspaceId,
+    targetSectorId,
+    targetSectorName,
+    cleanLocalDestino,
+  );
+
+  return {
+    transfer: txRes.transfer,
+    check: txRes.check,
+    updatedAsset: txRes.updatedAsset,
+    updatedSector,
+  };
+}
+
+export async function confirmCrossSectorTransfer(params: {
+  workspaceId: string;
+  uid: string;
+  actorEmail?: string;
+  sessionId: string;
+  input: {
+    assetId: string;
+    localDestino: string;
+    estadoBem?: string;
+    statusBem?: string;
+    conferidoPor?: string;
+    observacao?: string;
+  };
+}) {
+  try {
+    await assertWorkspaceAccess(params.workspaceId, params.uid, false);
+    const [session] = await db
+      .select()
+      .from(auditSessions)
+      .where(
+        and(
+          eq(auditSessions.id, params.sessionId),
+          eq(auditSessions.workspaceId, params.workspaceId),
+        ),
+      )
+      .limit(1);
+    if (!session) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+    if (session.status === 'encerrada') {
+      throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+    }
+    return await confirmCrossSectorTransferInternal({
+      workspaceId: params.workspaceId,
+      session,
+      actorUid: params.uid,
+      actorEmail: params.actorEmail,
+      input: params.input,
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('confirmCrossSectorTransfer failed:', error);
+    throw new AppHttpError(500, 'Erro ao transferir bem patrimonial para o setor auditado.', {
+      cause: error,
+    });
+  }
+}
+
+export async function publicConfirmCrossSectorTransfer(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  input: {
+    assetId: string;
+    localDestino: string;
+    estadoBem?: string;
+    statusBem?: string;
+    conferidoPor?: string;
+    observacao?: string;
+  };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      true,
+    );
+    const res = await confirmCrossSectorTransferInternal({
+      workspaceId: params.workspaceId,
+      session,
+      actorUid: 'link-publico',
+      actorEmail: 'link-publico',
+      input: params.input,
+    });
+    return {
+      ...res,
+      updatedSector: res.updatedSector ? { ...res.updatedSector, qrToken: '' } : null,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicConfirmCrossSectorTransfer failed:', error);
+    throw new AppHttpError(500, 'Erro ao transferir bem patrimonial pelo link.', { cause: error });
+  }
+}
+
+export async function getWorkspaceTransfers(workspaceId: string, uid: string) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const rows = await db
+      .select()
+      .from(assetTransfers)
+      .where(eq(assetTransfers.workspaceId, workspaceId))
+      .orderBy(desc(assetTransfers.transferredAt));
+    return rows.map((t) => ({
+      ...t,
+      conferidoPor: normalizeServidorNome(t.conferidoPor),
+    }));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getWorkspaceTransfers failed:', error);
+    throw new AppHttpError(500, 'Erro ao consultar transferências de bens.', { cause: error });
+  }
+}
+
+export async function getSessionTransfers(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const rows = await db
+      .select()
+      .from(assetTransfers)
+      .where(
+        and(
+          eq(assetTransfers.workspaceId, workspaceId),
+          eq(assetTransfers.sessionId, sessionId),
+        ),
+      )
+      .orderBy(desc(assetTransfers.transferredAt));
+    return rows.map((t) => ({
+      ...t,
+      conferidoPor: normalizeServidorNome(t.conferidoPor),
+    }));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getSessionTransfers failed:', error);
+    throw new AppHttpError(500, 'Erro ao consultar transferências da sessão.', { cause: error });
+  }
+}
+
+export async function publicGetSessionTransfers(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+}) {
+  try {
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, false);
+    const rows = await db
+      .select()
+      .from(assetTransfers)
+      .where(
+        and(
+          eq(assetTransfers.workspaceId, params.workspaceId),
+          eq(assetTransfers.sessionId, params.sessionId),
+        ),
+      )
+      .orderBy(desc(assetTransfers.transferredAt));
+    return rows.map((t) => ({
+      ...t,
+      conferidoPor: normalizeServidorNome(t.conferidoPor),
+    }));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicGetSessionTransfers failed:', error);
+    throw new AppHttpError(500, 'Erro ao consultar transferências da sessão.', { cause: error });
+  }
+}
+
 

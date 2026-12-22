@@ -7,6 +7,7 @@ import {
   Asset,
   AssetClassificationBucket,
   AssetLocationBucket,
+  AssetTransfer,
   AuditCheck,
   AuditSession,
   Commission,
@@ -19,9 +20,16 @@ import {
   toMillis,
 } from '../types';
 import { CommissionActivityReportView } from './CommissionActivityReportView';
+import { PendenciasReportView } from './PendenciasReportView';
 import { SortableTh, useTableSort } from './SortableTh';
+import { TransferReportView } from './TransferReportView';
 
-export type ReportMode = 'consolidado' | 'por_local' | 'comissao_atividades';
+export type ReportMode =
+  | 'consolidado'
+  | 'por_local'
+  | 'comissao_atividades'
+  | 'transferencias'
+  | 'pendencias';
 
 interface ReportsViewProps {
   reportMode: ReportMode;
@@ -36,8 +44,10 @@ interface ReportsViewProps {
   auditSessions: AuditSession[];
   checksBySession: Record<string, AuditCheck[]>;
   schedules?: CommissionSchedule[];
+  assetTransfers?: AssetTransfer[];
   checksLoading?: boolean;
   onRefreshChecks?: () => Promise<void>;
+  onRefreshTransfers?: () => Promise<void>;
 }
 
 type LocationAuditStatus = 'auditado' | 'em_andamento' | 'nao_auditado';
@@ -68,6 +78,33 @@ export const ReportsView: React.FC<ReportsViewProps> = (props) => {
         auditSessions={props.auditSessions}
         checksBySession={props.checksBySession}
         schedules={props.schedules || []}
+        checksLoading={props.checksLoading}
+        onRefreshChecks={props.onRefreshChecks}
+      />
+    );
+  }
+  if (props.reportMode === 'transferencias') {
+    return (
+      <TransferReportView
+        workspaceName={props.workspaceName}
+        transfers={props.assetTransfers || []}
+        commissions={props.commissions}
+        sectors={props.sectors}
+        onRefreshTransfers={props.onRefreshTransfers}
+      />
+    );
+  }
+  if (props.reportMode === 'pendencias') {
+    return (
+      <PendenciasReportView
+        workspaceId={props.workspaceId}
+        workspaceName={props.workspaceName}
+        sectors={props.sectors}
+        commissions={props.commissions}
+        assetLocationBuckets={props.assetLocationBuckets}
+        auditSessions={props.auditSessions}
+        checksBySession={props.checksBySession}
+        activityReports={props.activityReports}
         checksLoading={props.checksLoading}
         onRefreshChecks={props.onRefreshChecks}
       />
@@ -164,30 +201,40 @@ const StandardReportsView: React.FC<ReportsViewProps> = ({
       );
       const latestSession = matchingSessions[0];
 
+      // Deduplicate checks across sector sessions by assetId (newest session first)
+      const latestCheckByAsset = new Map<string, AuditCheck>();
+      matchingSessions.forEach((sess) => {
+        const chks = checksBySession[sess.id] || [];
+        chks.forEach((chk) => {
+          if (
+            chk.setor.toLowerCase() === sectorNameLower ||
+            sess.setorId === sector.id ||
+            sess.setorNome.toLowerCase() === sectorNameLower
+          ) {
+            const key = chk.assetId || chk.id;
+            if (!latestCheckByAsset.has(key)) {
+              latestCheckByAsset.set(key, chk);
+            }
+          }
+        });
+      });
+
       let localizados = 0;
       let finalizados = 0;
       let divergencias = 0;
       let naoLocalizados = 0;
-      if (latestSession && checksBySession[latestSession.id]) {
-        const checksForSector = checksBySession[latestSession.id].filter(
-          (chk) =>
-            chk.setor.toLowerCase() === sectorNameLower ||
-            latestSession.setorId === sector.id ||
-            latestSession.setorNome.toLowerCase() === sectorNameLower,
-        );
-        checksForSector.forEach((chk) => {
-          if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
-            localizados += 1;
-            finalizados += 1;
-          } else if (chk.resultado === 'divergencia') {
-            localizados += 1;
-            divergencias += 1;
-          } else if (chk.resultado === 'nao_localizado') {
-            naoLocalizados += 1;
-            finalizados += 1;
-          }
-        });
-      }
+      latestCheckByAsset.forEach((chk) => {
+        if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
+          localizados += 1;
+          finalizados += 1;
+        } else if (chk.resultado === 'divergencia') {
+          localizados += 1;
+          divergencias += 1;
+        } else if (chk.resultado === 'nao_localizado') {
+          naoLocalizados += 1;
+          finalizados += 1;
+        }
+      });
 
       const matchingReports = activityReports
         .filter((r) => r.setorNome.toLowerCase() === sectorNameLower)

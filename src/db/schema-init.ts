@@ -113,6 +113,8 @@ const SCHEMA_STATEMENTS = [
     "objetivo" text DEFAULT '',
     "status" text DEFAULT 'ativa' NOT NULL,
     "share_token" text DEFAULT '',
+    "stage2_token" text DEFAULT '',
+    "stage2_waivers" jsonb DEFAULT '{}'::jsonb NOT NULL,
     "created_by" text NOT NULL,
     "created_at" timestamp DEFAULT now() NOT NULL,
     "updated_at" timestamp DEFAULT now() NOT NULL
@@ -229,6 +231,29 @@ const SCHEMA_STATEMENTS = [
     "created_at" timestamp DEFAULT now() NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS "audit_logs_ws_created_idx" ON "audit_logs" ("workspace_id", "created_at")`,
+  `CREATE TABLE IF NOT EXISTS "asset_transfers" (
+    "id" text PRIMARY KEY NOT NULL,
+    "workspace_id" text NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,
+    "session_id" text DEFAULT '',
+    "commission_id" text DEFAULT '',
+    "commission_nome" text DEFAULT '',
+    "asset_id" text NOT NULL,
+    "tombo" text NOT NULL,
+    "descricao" text NOT NULL,
+    "setor_origem_id" text DEFAULT '',
+    "setor_origem_nome" text NOT NULL,
+    "local_origem" text DEFAULT '',
+    "setor_destino_id" text DEFAULT '',
+    "setor_destino_nome" text NOT NULL,
+    "local_destino" text DEFAULT '',
+    "estado_bem" text DEFAULT 'bom' NOT NULL,
+    "status_bem" text DEFAULT 'em uso' NOT NULL,
+    "conferido_por" text DEFAULT 'Auditor' NOT NULL,
+    "conferido_uid" text DEFAULT '' NOT NULL,
+    "observacao" text DEFAULT '',
+    "transferred_at" timestamp DEFAULT now() NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS "asset_transfers_ws_idx" ON "asset_transfers" ("workspace_id", "transferred_at")`,
   `ALTER TABLE "commission_schedules" ADD COLUMN IF NOT EXISTS "data_inicio" text DEFAULT ''`,
   `ALTER TABLE "commission_schedules" ADD COLUMN IF NOT EXISTS "data_fim" text DEFAULT ''`,
   `ALTER TABLE "audit_sessions" ADD COLUMN IF NOT EXISTS "integrantes_nomes" jsonb DEFAULT '[]'::jsonb NOT NULL`,
@@ -238,6 +263,8 @@ const SCHEMA_STATEMENTS = [
   `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_em" timestamp`,
   `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "observacao_etapa2" text DEFAULT ''`,
   `ALTER TABLE "commissions" ADD COLUMN IF NOT EXISTS "share_token" text DEFAULT ''`,
+  `ALTER TABLE "commissions" ADD COLUMN IF NOT EXISTS "stage2_token" text DEFAULT ''`,
+  `ALTER TABLE "commissions" ADD COLUMN IF NOT EXISTS "stage2_waivers" jsonb DEFAULT '{}'::jsonb NOT NULL`,
 ];
 
 export async function ensureSchemaInitialized(): Promise<void> {

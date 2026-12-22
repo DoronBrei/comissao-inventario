@@ -9,6 +9,7 @@ import { isSqlConfigured } from './src/db/index.ts';
 import {
   AppHttpError,
   addSectorLocation,
+  confirmCrossSectorTransfer,
   createActivityReport,
   createAsset,
   createAuditSession,
@@ -30,27 +31,38 @@ import {
   getAuditLogs,
   getPublicAuditBootstrap,
   getPublicCommissionBootstrap,
+  getPublicStage2Bootstrap,
+  getSectorLocationUsage,
+  getSessionTransfers,
   getUntaggedAssetsForSession,
   getWorkspaceBootstrap,
   getWorkspaceTombos,
+  getWorkspaceTransfers,
+  getWorkspaceUntaggedAssets,
   importAssetsBulk,
   importServidoresBulk,
   joinWorkspaceViaLink,
   linkUntaggedAssetToAsset,
+  lookupAssetCrossSector,
+  mutateSectorLocation,
   openCommissionSectorAudit,
   publicAddSectorLocation,
+  publicConfirmCrossSectorTransfer,
   publicCreateActivityReport,
   publicCreateUntaggedAsset,
   publicDeleteAuditCheck,
   publicDeleteUntaggedAsset,
   publicGetAuditChecks,
+  publicGetSessionTransfers,
   publicGetUntaggedAssets,
   publicLinkUntaggedAsset,
+  publicLookupAssetCrossSector,
   publicOpenCommissionSectorAudit,
   publicUpsertAuditCheck,
   publicValidateAuditCheckStage2,
   queryAssets,
   seedDemoData,
+  setCommissionSectorStage2Waiver,
   updateAsset,
   updateAuditSession,
   updateCommission,
@@ -260,6 +272,45 @@ async function startServer() {
       sendError(res, err, 'Falha ao importar planilha.');
     }
   });
+
+  app.get(
+    '/api/workspaces/:workspaceId/assets/cross-sector-lookup',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const query = typeof req.query.q === 'string' ? req.query.q : '';
+        const excludeSectorId =
+          typeof req.query.excludeSectorId === 'string' ? req.query.excludeSectorId : undefined;
+        const excludeSectorName =
+          typeof req.query.excludeSectorName === 'string'
+            ? req.query.excludeSectorName
+            : undefined;
+        const items = await lookupAssetCrossSector({
+          workspaceId: req.params.workspaceId,
+          uid: req.user!.uid,
+          query,
+          excludeSectorId,
+          excludeSectorName,
+        });
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao buscar tombo em outros setores.');
+      }
+    },
+  );
+
+  app.get(
+    '/api/workspaces/:workspaceId/transfers',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const items = await getWorkspaceTransfers(req.params.workspaceId, req.user!.uid);
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao carregar relatório de transferências.');
+      }
+    },
+  );
 
   // ---------------------------------------------------------------------------
   // Sectors (Setores)
@@ -517,6 +568,60 @@ async function startServer() {
     },
   );
 
+  app.get(
+    '/api/workspaces/:workspaceId/sectors/:sectorId/location-usage',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const location = typeof req.query.location === 'string' ? req.query.location : '';
+        const usage = await getSectorLocationUsage(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sectorId,
+          location,
+        );
+        res.json(usage);
+      } catch (err) {
+        sendError(res, err, 'Falha ao verificar uso do local.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/sectors/:sectorId/location-action',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as {
+          action?: unknown;
+          oldLocation?: unknown;
+          newLocation?: unknown;
+          applyToAssets?: unknown;
+        };
+        const action = body?.action === 'delete' ? 'delete' : body?.action === 'rename' ? 'rename' : null;
+        if (!action) {
+          res.status(400).json({ error: 'Ação inválida para local do setor.' });
+          return;
+        }
+        const updated = await mutateSectorLocation(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sectorId,
+          {
+            action,
+            oldLocation: typeof body?.oldLocation === 'string' ? body.oldLocation : '',
+            newLocation: typeof body?.newLocation === 'string' ? body.newLocation : '',
+            applyToAssets: typeof body?.applyToAssets === 'boolean' ? body.applyToAssets : true,
+            actorEmail: req.user!.email || '',
+          },
+        );
+        res.json(updated);
+      } catch (err) {
+        sendError(res, err, 'Falha ao atualizar local do setor.');
+      }
+    },
+  );
+
   app.put(
     '/api/workspaces/:workspaceId/audit-sessions/:sessionId/checks/:assetId',
     requireAuth,
@@ -639,6 +744,19 @@ async function startServer() {
     },
   );
 
+  app.get(
+    '/api/workspaces/:workspaceId/untagged-assets',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const items = await getWorkspaceUntaggedAssets(req.params.workspaceId, req.user!.uid);
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao carregar bens sem tombo do sistema.');
+      }
+    },
+  );
+
   app.delete(
     '/api/workspaces/:workspaceId/audit-sessions/:sessionId/untagged-assets/:id',
     requireAuth,
@@ -657,18 +775,99 @@ async function startServer() {
     },
   );
 
+  app.get(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/transfers',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const items = await getSessionTransfers(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+        );
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao carregar transferências da sessão.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/transfers',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as {
+          assetId?: unknown;
+          localDestino?: unknown;
+          estadoBem?: unknown;
+          statusBem?: unknown;
+          conferidoPor?: unknown;
+          observacao?: unknown;
+        };
+        const result = await confirmCrossSectorTransfer({
+          workspaceId: req.params.workspaceId,
+          uid: req.user!.uid,
+          actorEmail: req.user!.email || '',
+          sessionId: req.params.sessionId,
+          input: {
+            assetId: typeof body?.assetId === 'string' ? body.assetId : '',
+            localDestino: typeof body?.localDestino === 'string' ? body.localDestino : '',
+            estadoBem: typeof body?.estadoBem === 'string' ? body.estadoBem : undefined,
+            statusBem: typeof body?.statusBem === 'string' ? body.statusBem : undefined,
+            conferidoPor: typeof body?.conferidoPor === 'string' ? body.conferidoPor : undefined,
+            observacao: typeof body?.observacao === 'string' ? body.observacao : undefined,
+          },
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao confirmar transferência de bem.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/commissions/:commissionId/sectors/:sectorId/stage2-waiver',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as {
+          waived?: unknown;
+          motivo?: unknown;
+          waivedBy?: unknown;
+        };
+        const updated = await setCommissionSectorStage2Waiver({
+          workspaceId: req.params.workspaceId,
+          uid: req.user!.uid,
+          actorEmail: req.user!.email || '',
+          commissionId: req.params.commissionId,
+          sectorId: req.params.sectorId,
+          waived: Boolean(body?.waived),
+          motivo: typeof body?.motivo === 'string' ? body.motivo : '',
+          waivedBy: typeof body?.waivedBy === 'string' ? body.waivedBy : '',
+        });
+        res.json(updated);
+      } catch (err) {
+        sendError(res, err, 'Falha ao atualizar dispensa da 2ª etapa.');
+      }
+    },
+  );
+
   app.post(
     '/api/workspaces/:workspaceId/commissions/:commissionId/sectors/:sectorId/session',
     requireAuth,
     async (req: AuthRequest, res) => {
       try {
-        const body = req.body as { responsavelNome?: string };
+        const body = req.body as { responsavelNome?: string; integrantesNomes?: unknown };
         const result = await openCommissionSectorAudit({
           workspaceId: req.params.workspaceId,
           uid: req.user!.uid,
           commissionId: req.params.commissionId,
           sectorId: req.params.sectorId,
           responsavelNome: typeof body?.responsavelNome === 'string' ? body.responsavelNome : '',
+          integrantesNomes: Array.isArray(body?.integrantesNomes)
+            ? body.integrantesNomes.filter((n): n is string => typeof n === 'string')
+            : undefined,
         });
         res.json(result);
       } catch (err) {
@@ -703,17 +902,36 @@ async function startServer() {
     }
   });
 
+  app.get('/api/public/commission-stage2', async (req, res) => {
+    try {
+      const workspaceId = typeof req.query.w === 'string' ? req.query.w.trim() : '';
+      const commissionId = typeof req.query.comissao === 'string' ? req.query.comissao.trim() : '';
+      const token = readAuditToken(req);
+      const data = await getPublicStage2Bootstrap({
+        workspaceId,
+        commissionId,
+        token,
+      });
+      res.json(data);
+    } catch (err) {
+      sendError(res, err, 'Falha ao abrir portal da 2ª etapa.');
+    }
+  });
+
   app.post(
     '/api/public/commission/:workspaceId/:commissionId/sectors/:sectorId/session',
     async (req, res) => {
       try {
-        const body = req.body as { responsavelNome?: string };
+        const body = req.body as { responsavelNome?: string; integrantesNomes?: unknown };
         const result = await publicOpenCommissionSectorAudit({
           workspaceId: req.params.workspaceId,
           commissionId: req.params.commissionId,
           sectorId: req.params.sectorId,
           token: readAuditToken(req),
           responsavelNome: typeof body?.responsavelNome === 'string' ? body.responsavelNome : '',
+          integrantesNomes: Array.isArray(body?.integrantesNomes)
+            ? body.integrantesNomes.filter((n): n is string => typeof n === 'string')
+            : undefined,
         });
         res.json(result);
       } catch (err) {
@@ -895,6 +1113,72 @@ async function startServer() {
         res.json({ ok: true });
       } catch (err) {
         sendError(res, err, 'Falha ao remover bem sem tombo.');
+      }
+    },
+  );
+
+  app.get(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/cross-sector-lookup',
+    async (req, res) => {
+      try {
+        const query = typeof req.query.q === 'string' ? req.query.q : '';
+        const items = await publicLookupAssetCrossSector({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          query,
+        });
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao buscar tombo em outros setores.');
+      }
+    },
+  );
+
+  app.get(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/transfers',
+    async (req, res) => {
+      try {
+        const items = await publicGetSessionTransfers({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+        });
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao carregar transferências da sessão.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/transfers',
+    async (req, res) => {
+      try {
+        const body = req.body as {
+          assetId?: unknown;
+          localDestino?: unknown;
+          estadoBem?: unknown;
+          statusBem?: unknown;
+          conferidoPor?: unknown;
+          observacao?: unknown;
+        };
+        const result = await publicConfirmCrossSectorTransfer({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          input: {
+            assetId: typeof body?.assetId === 'string' ? body.assetId : '',
+            localDestino: typeof body?.localDestino === 'string' ? body.localDestino : '',
+            estadoBem: typeof body?.estadoBem === 'string' ? body.estadoBem : undefined,
+            statusBem: typeof body?.statusBem === 'string' ? body.statusBem : undefined,
+            conferidoPor: typeof body?.conferidoPor === 'string' ? body.conferidoPor : undefined,
+            observacao: typeof body?.observacao === 'string' ? body.observacao : undefined,
+          },
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao transferir bem patrimonial pelo link.');
       }
     },
   );

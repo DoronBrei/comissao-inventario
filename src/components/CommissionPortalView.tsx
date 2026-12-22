@@ -12,12 +12,16 @@ import {
   Package,
   Search,
   UserCheck,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { api, type OpenCommissionSectorResponse } from '../lib/api';
 import {
   ActivityReport,
+  Asset,
   AssetLocationBucket,
+  AssetTransfer,
   AuditCheck,
   AuditSession,
   Commission,
@@ -47,6 +51,7 @@ interface CommissionPortalViewProps {
   onAuditSessionUpdated?: (updated: AuditSession) => void;
   onCheckSaved?: (sessionId: string, check: AuditCheck) => void;
   onCheckDeleted?: (sessionId: string, assetId: string) => void;
+  onAssetTransferred?: (transfer: AssetTransfer, updatedAsset: Asset) => void;
   onReportCreated?: (created: ActivityReport) => void;
 }
 
@@ -64,6 +69,14 @@ interface SectorCardStats {
   percent: number;
   status: SectorAuditStatus;
   activeSession: AuditSession | null;
+}
+
+function normalizeMatriculaKey(raw?: string): string {
+  return (raw || '').trim().toLowerCase();
+}
+
+function normalizeMatriculaAlnum(raw?: string): string {
+  return (raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
 export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
@@ -85,68 +98,193 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
   onAuditSessionUpdated,
   onCheckSaved,
   onCheckDeleted,
+  onAssetTransferred,
   onReportCreated,
 }) => {
   const isPublicMode = Boolean(publicToken);
-  const storageKey = `inv_portal_member_${commission.id}`;
+  const storageMatKey = `inv_portal_mat_${commission.id}`;
+  const storageTeamKey = `inv_portal_team_${commission.id}`;
 
-  const memberOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    const add = (raw?: string) => {
-      const clean = normalizeServidorNome(raw || '');
-      if (!clean) return;
-      const key = clean.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      list.push(clean);
-    };
-    add(commission.presidenteNome);
-    (commission.membrosNomes || []).forEach(add);
-    if (list.length === 0) {
-      servidores.forEach((s) => add(s.nome));
+  // Apenas servidores integrantes da comissão atual
+  const commissionMemberServidores = useMemo(() => {
+    const memberIds = new Set<string>(commission.membrosIds || []);
+    if (commission.presidenteId) memberIds.add(commission.presidenteId);
+
+    const memberNamesNorm = new Set<string>();
+    if (commission.presidenteNome) {
+      memberNamesNorm.add(normalizeServidorNome(commission.presidenteNome).toLowerCase());
     }
-    return list;
-  }, [commission.presidenteNome, commission.membrosNomes, servidores]);
+    (commission.membrosNomes || []).forEach((n) => {
+      const clean = normalizeServidorNome(n).toLowerCase();
+      if (clean) memberNamesNorm.add(clean);
+    });
 
-  const [selectedMember, setSelectedMember] = useState<string>(() => {
+    return servidores.filter((s) => {
+      if (memberIds.has(s.id)) return true;
+      const srvNameNorm = normalizeServidorNome(s.nome).toLowerCase();
+      return Boolean(srvNameNorm && memberNamesNorm.has(srvNameNorm));
+    });
+  }, [
+    commission.presidenteId,
+    commission.membrosIds,
+    commission.presidenteNome,
+    commission.membrosNomes,
+    servidores,
+  ]);
+
+  const findInListByMatricula = (list: Servidor[], raw: string): Servidor | null => {
+    const key = normalizeMatriculaKey(raw);
+    if (!key) return null;
+    const exact = list.find((s) => normalizeMatriculaKey(s.matricula) === key);
+    if (exact) return exact;
+    const alnum = normalizeMatriculaAlnum(raw);
+    if (!alnum) return null;
+    return list.find((s) => normalizeMatriculaAlnum(s.matricula) === alnum) || null;
+  };
+
+  const [responsavelMatricula, setResponsavelMatricula] = useState<string>(() => {
     try {
-      const saved = window.sessionStorage.getItem(storageKey) || '';
-      if (saved.trim()) return normalizeServidorNome(saved);
+      const saved = window.sessionStorage.getItem(storageMatKey) || '';
+      if (saved.trim()) return saved.trim();
     } catch {
       // ignore storage failure
     }
     if (defaultUserName) {
       const normDefault = normalizeServidorNome(defaultUserName).toLowerCase();
-      const matched = memberOptions.find((m) => m.toLowerCase() === normDefault);
-      if (matched) return matched;
+      const matched = commissionMemberServidores.find(
+        (s) => normalizeServidorNome(s.nome).toLowerCase() === normDefault,
+      );
+      if (matched?.matricula) return matched.matricula;
     }
     return '';
   });
 
   useEffect(() => {
-    if (!selectedMember && defaultUserName && memberOptions.length > 0) {
+    if (!responsavelMatricula.trim() && defaultUserName && commissionMemberServidores.length > 0) {
       const normDefault = normalizeServidorNome(defaultUserName).toLowerCase();
-      const matched = memberOptions.find((m) => m.toLowerCase() === normDefault);
-      if (matched) setSelectedMember(matched);
+      const matched = commissionMemberServidores.find(
+        (s) => normalizeServidorNome(s.nome).toLowerCase() === normDefault,
+      );
+      if (matched?.matricula) setResponsavelMatricula(matched.matricula);
     }
-  }, [selectedMember, defaultUserName, memberOptions]);
+  }, [responsavelMatricula, defaultUserName, commissionMemberServidores]);
 
   useEffect(() => {
     try {
-      if (selectedMember.trim()) {
-        window.sessionStorage.setItem(storageKey, selectedMember);
+      if (responsavelMatricula.trim()) {
+        window.sessionStorage.setItem(storageMatKey, responsavelMatricula.trim());
       } else {
-        window.sessionStorage.removeItem(storageKey);
+        window.sessionStorage.removeItem(storageMatKey);
       }
     } catch {
       // ignore storage failure
     }
-  }, [selectedMember, storageKey]);
+  }, [responsavelMatricula, storageMatKey]);
+
+  const matchedResponsavel = useMemo(
+    () => findInListByMatricula(commissionMemberServidores, responsavelMatricula),
+    [commissionMemberServidores, responsavelMatricula],
+  );
+
+  const nonCommissionRespMatch = useMemo(() => {
+    if (matchedResponsavel || !responsavelMatricula.trim()) return null;
+    return findInListByMatricula(servidores, responsavelMatricula);
+  }, [matchedResponsavel, responsavelMatricula, servidores]);
+
+  const selectedMember = matchedResponsavel ? normalizeServidorNome(matchedResponsavel.nome) : '';
+
+  // Equipe Adicional (apenas por matrícula e obrigatoriamente integrante da comissão)
+  const [additionalMatriculas, setAdditionalMatriculas] = useState<string[]>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(storageTeamKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (additionalMatriculas.length > 0) {
+        window.sessionStorage.setItem(storageTeamKey, JSON.stringify(additionalMatriculas));
+      } else {
+        window.sessionStorage.removeItem(storageTeamKey);
+      }
+    } catch {
+      // ignore
+    }
+  }, [additionalMatriculas, storageTeamKey]);
+
+  const additionalMembers = useMemo(() => {
+    const respId = matchedResponsavel?.id;
+    const seenIds = new Set<string>();
+    const list: Servidor[] = [];
+    for (const mat of additionalMatriculas) {
+      const srv = findInListByMatricula(commissionMemberServidores, mat);
+      if (!srv) continue;
+      if (respId && srv.id === respId) continue;
+      if (seenIds.has(srv.id)) continue;
+      seenIds.add(srv.id);
+      list.push(srv);
+    }
+    return list;
+  }, [additionalMatriculas, commissionMemberServidores, matchedResponsavel?.id]);
+
+  const [teamMatriculaInput, setTeamMatriculaInput] = useState('');
+  const [teamMatriculaError, setTeamMatriculaError] = useState<string | null>(null);
+
+  const handleAddTeamMemberByMatricula = () => {
+    setTeamMatriculaError(null);
+    const raw = teamMatriculaInput.trim();
+    if (!raw) {
+      setTeamMatriculaError('Informe a matrícula do integrante da comissão para incluir.');
+      return;
+    }
+
+    const matchedInComm = findInListByMatricula(commissionMemberServidores, raw);
+    if (!matchedInComm) {
+      const inOtherServidores = findInListByMatricula(servidores, raw);
+      if (inOtherServidores) {
+        setTeamMatriculaError(
+          `Matrícula "${raw}" (${normalizeServidorNome(inOtherServidores.nome)}) não integra esta comissão. Apenas membros da comissão podem ser adicionados.`,
+        );
+      } else {
+        setTeamMatriculaError(
+          `Matrícula "${raw}" não localizada entre os integrantes desta comissão.`,
+        );
+      }
+      return;
+    }
+
+    if (matchedResponsavel && matchedInComm.id === matchedResponsavel.id) {
+      setTeamMatriculaError('Este servidor já está identificado como responsável principal.');
+      return;
+    }
+
+    if (additionalMembers.some((s) => s.id === matchedInComm.id)) {
+      setTeamMatriculaError('Este integrante já foi incluído na equipe adicional.');
+      return;
+    }
+
+    setAdditionalMatriculas((prev) => [...prev, matchedInComm.matricula]);
+    setTeamMatriculaInput('');
+  };
+
+  const handleRemoveTeamMember = (srv: Servidor) => {
+    const targetId = srv.id;
+    setAdditionalMatriculas((prev) =>
+      prev.filter((m) => findInListByMatricula(commissionMemberServidores, m)?.id !== targetId),
+    );
+  };
 
   const [localSectors, setLocalSectors] = useState<Sector[]>(sectors);
   const [localSessions, setLocalSessions] = useState<AuditSession[]>(auditSessions);
   const [localChecksMap, setLocalChecksMap] = useState<Record<string, AuditCheck[]>>(checksBySession);
+  const [localBuckets, setLocalBuckets] = useState<AssetLocationBucket[]>(assetLocationBuckets);
 
   useEffect(() => {
     setLocalSectors(sectors);
@@ -159,6 +297,10 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
   useEffect(() => {
     setLocalChecksMap(checksBySession);
   }, [checksBySession]);
+
+  useEffect(() => {
+    setLocalBuckets(assetLocationBuckets);
+  }, [assetLocationBuckets]);
 
   const [sectorSearch, setSectorSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<SectorStatusFilter>('todos');
@@ -173,7 +315,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
     return localSectors
       .map((sec) => {
         const secNorm = sec.nome.trim().toLowerCase();
-        const totalBens = assetLocationBuckets.reduce((sum, b) => {
+        const totalBens = localBuckets.reduce((sum, b) => {
           const matchById = Boolean(b.setorId && b.setorId === sec.id);
           const matchByName = b.setor.trim().toLowerCase() === secNorm;
           return matchById || matchByName ? sum + b.count : sum;
@@ -205,13 +347,14 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
         const pendentes = Math.max(0, totalBens - resolved);
 
         let status: SectorAuditStatus = 'nao_auditado';
-        if (totalBens > 0 && pendentes === 0 && divergencias === 0) {
+        if (totalBens > 0 && validConcluded >= totalBens) {
           status = 'auditado';
         } else if (resolved > 0) {
           status = 'em_andamento';
         }
 
-        const percent = totalBens > 0 ? Math.min(100, Math.round((resolved / totalBens) * 100)) : 0;
+        const percent =
+          totalBens > 0 ? Math.min(100, Math.round((validConcluded / totalBens) * 100)) : 0;
 
         return {
           sector: sec,
@@ -227,7 +370,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
         };
       })
       .sort((a, b) => a.sector.nome.localeCompare(b.sector.nome, 'pt-BR'));
-  }, [localSectors, assetLocationBuckets, localSessions, localChecksMap, commission.id]);
+  }, [localSectors, localBuckets, localSessions, localChecksMap, commission.id]);
 
   const summaryCounts = useMemo(() => {
     let auditados = 0;
@@ -259,9 +402,9 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
   }, [sectorCards, sectorSearch, statusFilter]);
 
   const handleOpenSector = async (sec: Sector) => {
-    if (!selectedMember.trim()) {
+    if (!matchedResponsavel || !selectedMember) {
       setMemberAlert(
-        'Identifique primeiro qual integrante da comissão está realizando a conferência antes de selecionar um setor.',
+        'Informe uma matrícula válida de integrante desta comissão antes de selecionar um setor.',
       );
       memberSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
@@ -271,6 +414,8 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
     setOpenError(null);
     setOpeningSectorId(sec.id);
 
+    const extraNames = additionalMembers.map((s) => normalizeServidorNome(s.nome));
+
     try {
       const result = publicToken
         ? await api.publicOpenCommissionSectorAudit({
@@ -278,13 +423,15 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
             commissionId: commission.id,
             sectorId: sec.id,
             token: publicToken,
-            responsavelNome: selectedMember.trim(),
+            responsavelNome: selectedMember,
+            integrantesNomes: extraNames,
           })
         : await api.openCommissionSectorAudit(
             workspaceId,
             commission.id,
             sec.id,
-            selectedMember.trim(),
+            selectedMember,
+            extraNames,
           );
 
       setLocalSessions((prev) => {
@@ -330,6 +477,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
         initialAssets={openedAudit.assets}
         initialChecks={openedAudit.checks}
         initialUntaggedAssets={openedAudit.untaggedAssets}
+        initialTransfers={openedAudit.transfers}
         onSignInRequest={onSignInRequest}
         onBackToPortal={() => setOpenedAudit(null)}
         onBackToDesktop={() => setOpenedAudit(null)}
@@ -355,6 +503,48 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
             return { ...prev, [sessionId]: existing.filter((c) => c.assetId !== assetId) };
           });
           onCheckDeleted?.(sessionId, assetId);
+        }}
+        onAssetTransferred={(tr, updatedAsset) => {
+          setOpenedAudit((prev) => {
+            if (!prev) return prev;
+            const existingAssets = prev.assets.some((a) => a.id === updatedAsset.id)
+              ? prev.assets.map((a) => (a.id === updatedAsset.id ? updatedAsset : a))
+              : [updatedAsset, ...prev.assets];
+            const existingTransfers = prev.transfers || [];
+            return {
+              ...prev,
+              assets: existingAssets,
+              transfers: [tr, ...existingTransfers.filter((item) => item.id !== tr.id)],
+            };
+          });
+          setLocalBuckets((prev) => {
+            const next = prev.map((b) => ({ ...b }));
+            const origIdx = next.findIndex((b) => {
+              const idMatch = Boolean(tr.setorOrigemId && b.setorId === tr.setorOrigemId);
+              const nameMatch = b.setor.trim().toLowerCase() === tr.setorOrigemNome.trim().toLowerCase();
+              return (idMatch || nameMatch) && b.count > 0;
+            });
+            if (origIdx >= 0) {
+              next[origIdx].count = Math.max(0, next[origIdx].count - 1);
+            }
+            const destIdx = next.findIndex((b) => {
+              const idMatch = Boolean(tr.setorDestinoId && b.setorId === tr.setorDestinoId);
+              const nameMatch = b.setor.trim().toLowerCase() === tr.setorDestinoNome.trim().toLowerCase();
+              return idMatch || nameMatch;
+            });
+            if (destIdx >= 0) {
+              next[destIdx].count += 1;
+            } else {
+              next.push({
+                setorId: tr.setorDestinoId || '',
+                setor: tr.setorDestinoNome,
+                localizacaoFisica: tr.localDestino,
+                count: 1,
+              });
+            }
+            return next;
+          });
+          onAssetTransferred?.(tr, updatedAsset);
         }}
         onReportCreated={onReportCreated}
       />
@@ -429,7 +619,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
               <span className="block font-mono-tabular text-lg font-bold text-[#006E3A]">
                 {summaryCounts.auditados}
               </span>
-              <span className="text-[11px] text-slate-500">Auditados</span>
+              <span className="text-[11px] text-slate-500">Concluídos</span>
             </div>
             <div className="text-center">
               <span className="block font-mono-tabular text-lg font-bold text-amber-700">
@@ -446,10 +636,10 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
           </div>
         </section>
 
-        {/* Step 1: Identificação do Integrante */}
+        {/* Step 1: Identificação por Matrícula + Equipe Adicional (somente comissão) */}
         <section
           ref={memberSectionRef}
-          className={`bg-white border rounded-xl p-4 sm:p-5 space-y-3 transition-colors ${
+          className={`bg-white border rounded-xl p-4 sm:p-5 space-y-4 transition-colors ${
             memberAlert ? 'border-red-400 ring-2 ring-red-100' : 'border-slate-200'
           }`}
         >
@@ -457,52 +647,132 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
             <div className="flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-[#006E3A]" />
               <h2 className="text-sm font-bold text-[#004222]">
-                1. Identifique-se na Comissão
+                1. Identifique-se na Comissão (por Matrícula)
               </h2>
             </div>
-            {selectedMember && (
+            {matchedResponsavel && (
               <span className="text-xs font-semibold text-[#006E3A]">
-                Selecionado: {selectedMember}
+                Mat. {matchedResponsavel.matricula}
               </span>
             )}
           </div>
 
           <p className="text-xs text-slate-600">
-            Selecione seu nome entre os integrantes da comissão para registrar sua autoria nas conferências e no relatório final.
+            Digite exclusivamente sua <strong>matrícula funcional</strong> para se identificar como responsável pela conferência. Apenas integrantes vinculados a esta comissão são autorizados.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-            <select
-              value={selectedMember}
-              onChange={(e) => {
-                setSelectedMember(e.target.value);
-                setMemberAlert(null);
-              }}
-              className="w-full min-h-[42px] px-3 py-2 text-sm border border-[#C3E3CF] rounded-lg bg-[#F4F9F6] focus:bg-white focus:outline-none focus:border-[#006E3A]"
-            >
-              <option value="">Selecione o integrante da comissão...</option>
-              {memberOptions.map((nome) => (
-                <option key={nome} value={nome}>
-                  {nome}
-                  {normalizeServidorNome(commission.presidenteNome).toLowerCase() ===
-                  nome.toLowerCase()
-                    ? ' (Presidente)'
-                    : ''}
-                </option>
-              ))}
-            </select>
-
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Matrícula do Integrante Responsável *
+            </label>
             <input
               type="text"
-              value={selectedMember}
+              value={responsavelMatricula}
               onChange={(e) => {
-                setSelectedMember(e.target.value);
+                setResponsavelMatricula(e.target.value);
                 setMemberAlert(null);
               }}
-              onBlur={() => setSelectedMember((p) => normalizeServidorNome(p))}
-              placeholder="Ou digite seu nome caso não esteja listado..."
-              className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+              placeholder="Digite sua matrícula (ex: 123456-7)..."
+              className="w-full sm:max-w-md min-h-[42px] px-3 py-2 text-sm font-mono-tabular border border-[#C3E3CF] rounded-lg bg-[#F4F9F6] focus:bg-white focus:outline-none focus:border-[#006E3A]"
             />
+
+            {matchedResponsavel ? (
+              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-[#E8F5ED] border border-[#C3E3CF] text-xs text-[#004222]">
+                <CheckCircle2 className="w-4 h-4 text-[#006E3A] shrink-0" />
+                <span>
+                  Responsável identificado: <strong>{selectedMember}</strong>{' '}
+                  <span className="font-mono-tabular text-slate-600">
+                    (Mat. {matchedResponsavel.matricula})
+                  </span>
+                  {matchedResponsavel.unidade ? ` · ${matchedResponsavel.unidade}` : ''}
+                </span>
+              </div>
+            ) : responsavelMatricula.trim() ? (
+              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  {nonCommissionRespMatch
+                    ? `A matrícula "${responsavelMatricula.trim()}" (${normalizeServidorNome(nonCommissionRespMatch.nome)}) não pertence aos integrantes desta comissão.`
+                    : `Matrícula "${responsavelMatricula.trim()}" não localizada entre os integrantes desta comissão.`}
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Equipe Adicional na tela inicial, antes do setor, apenas por matrícula */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#006E3A]" />
+              <h3 className="text-xs font-bold text-slate-800">
+                Equipe Adicional da Conferência (opcional — somente integrantes da comissão, por matrícula)
+              </h3>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Caso outros membros da comissão participem da conferência com você, informe a matrícula deles abaixo antes de selecionar o setor.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2 sm:max-w-lg">
+              <input
+                type="text"
+                value={teamMatriculaInput}
+                onChange={(e) => {
+                  setTeamMatriculaInput(e.target.value);
+                  setTeamMatriculaError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddTeamMemberByMatricula();
+                  }
+                }}
+                placeholder="Matrícula do outro membro da comissão..."
+                className="flex-1 min-h-[38px] px-3 py-1.5 text-xs font-mono-tabular border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+              />
+              <button
+                type="button"
+                onClick={handleAddTeamMemberByMatricula}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Incluir por Matrícula
+              </button>
+            </div>
+
+            {teamMatriculaError && (
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="flex-1">{teamMatriculaError}</span>
+                <button
+                  type="button"
+                  onClick={() => setTeamMatriculaError(null)}
+                  className="text-red-500 hover:text-red-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {additionalMembers.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {additionalMembers.map((srv) => (
+                  <span
+                    key={srv.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#E8F5ED] text-[#004D28] border border-[#C3E3CF] rounded-lg"
+                  >
+                    <span className="font-mono-tabular font-semibold">Mat. {srv.matricula}</span>
+                    <span>— {normalizeServidorNome(srv.nome)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTeamMember(srv)}
+                      className="text-[#004D28]/70 hover:text-red-700 cursor-pointer"
+                      title="Remover integrante"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {memberAlert && (
@@ -564,7 +834,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
                 <option value="todos">Todos os setores ({summaryCounts.total})</option>
                 <option value="nao_auditado">Não auditado ({summaryCounts.naoAuditados})</option>
                 <option value="em_andamento">Em andamento ({summaryCounts.emAndamento})</option>
-                <option value="auditado">Auditado ({summaryCounts.auditados})</option>
+                <option value="auditado">Concluído ({summaryCounts.auditados})</option>
               </select>
             </div>
 
@@ -603,7 +873,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
                       : 'text-slate-500';
                 const statusText =
                   item.status === 'auditado'
-                    ? 'Auditado'
+                    ? 'Concluído'
                     : item.status === 'em_andamento'
                       ? 'Em andamento'
                       : 'Não auditado';
@@ -665,8 +935,7 @@ export const CommissionPortalView: React.FC<CommissionPortalViewProps> = ({
                       <div className="flex items-center justify-between text-[11px] text-slate-600 font-mono-tabular">
                         <span className="inline-flex items-center gap-1">
                           <Package className="w-3 h-3 text-slate-400" />
-                          {item.conferidos + item.conferidosManual + item.naoLocalizados + item.divergencias}/
-                          {item.totalBens} bens
+                          {item.conferidos + item.conferidosManual + item.naoLocalizados}/{item.totalBens} bens
                         </span>
                         <span>{item.percent}%</span>
                       </div>

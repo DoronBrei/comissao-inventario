@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
+  AlertTriangle,
+  ArrowRightLeft,
   BarChart3,
   Building2,
-  Calendar,
   ClipboardCheck,
   FileText,
   LayoutDashboard,
@@ -11,8 +12,8 @@ import {
   MapPin,
   Menu,
   Package,
-  Radio,
   Shield,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { SectorsView } from './components/SectorsView';
 import { ServidoresView } from './components/ServidoresView';
+import { Stage2View } from './components/Stage2View';
 import {
   api,
   type PublicAuditBootstrapResponse,
@@ -41,6 +43,7 @@ import {
   ActivityReport,
   AssetClassificationBucket,
   AssetLocationBucket,
+  AssetTransfer,
   AuditCheck,
   AuditSession,
   Commission,
@@ -56,12 +59,13 @@ type NavTab =
   | 'setores'
   | 'servidores'
   | 'comissoes'
-  | 'cronograma'
-  | 'auditoria'
   | 'relatorios_campo'
+  | 'etapa2'
   | 'relatorios_consolidado'
   | 'relatorios_local'
-  | 'relatorios_comissao';
+  | 'relatorios_comissao'
+  | 'relatorios_transferencias'
+  | 'relatorios_pendencias';
 
 interface UrlDeepLink {
   workspaceId: string | null;
@@ -69,6 +73,7 @@ interface UrlDeepLink {
   auditId: string | null;
   sectorId: string | null;
   token: string | null;
+  etapa2: boolean;
 }
 
 function readUrlParams(): UrlDeepLink {
@@ -79,6 +84,7 @@ function readUrlParams(): UrlDeepLink {
     auditId: sp.get('audit'),
     sectorId: sp.get('setor'),
     token: sp.get('token'),
+    etapa2: sp.get('etapa2') === '1',
   };
 }
 
@@ -150,6 +156,7 @@ function MainApp() {
 
   // Field / Commission Portal Override State
   const [portalCommissionId, setPortalCommissionId] = useState<string | null>(null);
+  const [stage2CommissionId, setStage2CommissionId] = useState<string | null>(null);
   const [fieldView, setFieldView] = useState<{
     mode: 'audit' | 'sector';
     auditId?: string;
@@ -169,6 +176,7 @@ function MainApp() {
   const [activityReports, setActivityReports] = useState<ActivityReport[]>([]);
   const [auditSessions, setAuditSessions] = useState<AuditSession[]>([]);
   const [checksBySession, setChecksBySession] = useState<Record<string, AuditCheck[]>>({});
+  const [assetTransfers, setAssetTransfers] = useState<AssetTransfer[]>([]);
   const [checksLoading, setChecksLoading] = useState(false);
 
   // Public (incognito / unauthenticated) share-link state
@@ -182,6 +190,8 @@ function MainApp() {
   const [publicError, setPublicError] = useState<string | null>(null);
   const [publicData, setPublicData] = useState<PublicAuditBootstrapResponse | null>(null);
   const [publicCommissionData, setPublicCommissionData] =
+    useState<PublicCommissionBootstrapResponse | null>(null);
+  const [publicStage2Data, setPublicStage2Data] =
     useState<PublicCommissionBootstrapResponse | null>(null);
   const [forceLoginScreen, setForceLoginScreen] = useState(false);
   const [publicRetryTick, setPublicRetryTick] = useState(0);
@@ -209,7 +219,18 @@ function MainApp() {
       setPublicLoading(true);
       setPublicError(null);
       try {
-        if (publicLinkParams.commissionId) {
+        if (publicLinkParams.commissionId && publicLinkParams.etapa2) {
+          const st2Res = await api.getPublicStage2Bootstrap({
+            workspaceId: publicLinkParams.workspaceId,
+            commissionId: publicLinkParams.commissionId,
+            token: publicLinkParams.token,
+          });
+          if (!cancelled) {
+            setPublicStage2Data(st2Res);
+            setPublicCommissionData(null);
+            setPublicData(null);
+          }
+        } else if (publicLinkParams.commissionId) {
           const commRes = await api.getPublicCommissionBootstrap({
             workspaceId: publicLinkParams.workspaceId,
             commissionId: publicLinkParams.commissionId,
@@ -217,6 +238,7 @@ function MainApp() {
           });
           if (!cancelled) {
             setPublicCommissionData(commRes);
+            setPublicStage2Data(null);
             setPublicData(null);
           }
         } else {
@@ -229,6 +251,7 @@ function MainApp() {
           if (!cancelled) {
             setPublicData(res);
             setPublicCommissionData(null);
+            setPublicStage2Data(null);
           }
         }
       } catch (err) {
@@ -266,6 +289,7 @@ function MainApp() {
       setActivityReports([]);
       setAuditSessions([]);
       setChecksBySession({});
+      setAssetTransfers([]);
       return;
     }
     let cancelled = false;
@@ -291,7 +315,10 @@ function MainApp() {
           if (!cancelled) {
             setWorkspaceId(joined.workspaceId);
             setRole(joined.role);
-            if (params.commissionId) {
+            if (params.commissionId && params.etapa2) {
+              setStage2CommissionId(params.commissionId);
+              setActiveTab('etapa2');
+            } else if (params.commissionId) {
               setPortalCommissionId(params.commissionId);
             } else {
               setFieldView(
@@ -342,6 +369,7 @@ function MainApp() {
     setAssetLocationBuckets(data.assetLocationBuckets || []);
     setAssetClassificationBuckets(data.assetClassificationBuckets || []);
     setChecksBySession(data.checksBySession || {});
+    setAssetTransfers(data.assetTransfers || []);
   }, []);
 
   const loadBootstrap = useCallback(
@@ -403,6 +431,12 @@ function MainApp() {
     }
   }, [workspaceId, auditSessions]);
 
+  const refreshTransfers = useCallback(async () => {
+    if (!workspaceId) return;
+    const list = await api.getWorkspaceTransfers(workspaceId);
+    setAssetTransfers(list);
+  }, [workspaceId]);
+
   const handleLogin = async () => {
     setAuthError(null);
     setSigningIn(true);
@@ -450,6 +484,7 @@ function MainApp() {
       publicLoading &&
       !publicData &&
       !publicCommissionData &&
+      !publicStage2Data &&
       !publicError) ||
     (user && workspaceLoading && (!workspaceId || (sectors.length === 0 && totalAssetsCount === 0 && !workspaceError)))
   ) {
@@ -470,7 +505,8 @@ function MainApp() {
     !forceLoginScreen &&
     publicError &&
     !publicData &&
-    !publicCommissionData
+    !publicCommissionData &&
+    !publicStage2Data
   ) {
     return (
       <div className="min-h-screen bg-[#F4F9F6] flex items-center justify-center p-6">
@@ -498,6 +534,30 @@ function MainApp() {
     );
   }
 
+  // Public (incognito / unauthenticated) Stage 2 Validation Link
+  if (!user && hasPublicLink && !forceLoginScreen && publicStage2Data && publicLinkParams.token) {
+    return (
+      <>
+        <Stage2View
+          workspaceId={publicStage2Data.workspaceId}
+          workspaceName={publicStage2Data.workspaceName}
+          commissions={[publicStage2Data.commission]}
+          initialCommissionId={publicStage2Data.commission.id}
+          sectors={publicStage2Data.sectors}
+          servidores={publicStage2Data.servidores}
+          assetLocationBuckets={publicStage2Data.assetLocationBuckets}
+          auditSessions={publicStage2Data.auditSessions}
+          checksBySession={publicStage2Data.checksBySession}
+          canWrite={true}
+          isPublicMode={true}
+          publicToken={publicLinkParams.token}
+          onSignInRequest={() => setForceLoginScreen(true)}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   // Public (incognito / unauthenticated) Commission Unique-Link Portal
   if (!user && hasPublicLink && !forceLoginScreen && publicCommissionData && publicLinkParams.token) {
     return (
@@ -520,7 +580,7 @@ function MainApp() {
     );
   }
 
-  // Public (incognito / unauthenticated) Legacy Field Audit / Sector QR View
+  // Public (incognito / unauthenticated) Legacy Field Audit View
   if (!user && hasPublicLink && !forceLoginScreen && publicData && publicLinkParams.token) {
     return (
       <>
@@ -539,6 +599,7 @@ function MainApp() {
           initialAssets={publicData.assets}
           initialChecks={publicData.checks}
           initialUntaggedAssets={publicData.untaggedAssets}
+          initialTransfers={publicData.transfers || []}
           onSignInRequest={() => setForceLoginScreen(true)}
           onBackToDesktop={() => setForceLoginScreen(true)}
         />
@@ -580,7 +641,7 @@ function MainApp() {
           <div className="space-y-2">
             <h1 className="text-2xl font-bold tracking-tight text-[#004222]">Inventário SAP</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Gestão patrimonial PWA com cadastro de servidores e setores, planilhas Excel/CSV, comissões, QR Codes e auditoria em tempo real.
+              Gestão patrimonial PWA com cadastro de servidores e setores, planilhas Excel/CSV, comissões e conferência em campo por link único.
             </p>
           </div>
 
@@ -649,11 +710,16 @@ function MainApp() {
               return { ...prev, [sessionId]: existing.filter((c) => c.assetId !== assetId) };
             });
           }}
+          onAssetTransferred={(tr) => {
+            setAssetTransfers((prev) => [tr, ...prev.filter((item) => item.id !== tr.id)]);
+            void refreshSummary();
+          }}
           onReportCreated={(created) => {
             setActivityReports((prev) => [created, ...prev]);
           }}
           onBackToDesktop={() => {
             setPortalCommissionId(null);
+            void refreshSummary();
             if (window.location.search) {
               window.history.replaceState({}, '', '/');
             }
@@ -679,6 +745,10 @@ function MainApp() {
           servidores={servidores}
           canWrite={role === 'admin' || role === 'comissao'}
           onAssetUpdated={() => {
+            void refreshSummary();
+          }}
+          onAssetTransferred={(tr) => {
+            setAssetTransfers((prev) => [tr, ...prev.filter((item) => item.id !== tr.id)]);
             void refreshSummary();
           }}
           onSectorUpdated={(updated) => {
@@ -728,6 +798,14 @@ function MainApp() {
 
   const navGroups: { label: string; items: { id: NavTab; label: string; icon: React.ReactNode }[] }[] = [
     {
+      label: 'Gestão da Comissão',
+      items: [
+        { id: 'comissoes', label: 'Comissões e Link Único', icon: <ClipboardCheck className="w-4 h-4" /> },
+        { id: 'relatorios_campo', label: 'Relatórios de Campo', icon: <FileText className="w-4 h-4" /> },
+        { id: 'etapa2', label: '2ª Etapa — Validação', icon: <UserCheck className="w-4 h-4" /> },
+      ],
+    },
+    {
       label: 'Cadastros Base',
       items: [
         { id: 'patrimonio', label: 'Patrimônio', icon: <Package className="w-4 h-4" /> },
@@ -736,20 +814,13 @@ function MainApp() {
       ],
     },
     {
-      label: 'Gestão da Comissão',
-      items: [
-        { id: 'comissoes', label: 'Comissões e Link Único', icon: <ClipboardCheck className="w-4 h-4" /> },
-        { id: 'cronograma', label: 'Cronograma', icon: <Calendar className="w-4 h-4" /> },
-        { id: 'auditoria', label: 'Auditoria ao Vivo', icon: <Radio className="w-4 h-4" /> },
-        { id: 'relatorios_campo', label: 'Relatórios de Campo', icon: <FileText className="w-4 h-4" /> },
-      ],
-    },
-    {
       label: 'Relatórios',
       items: [
         { id: 'relatorios_consolidado', label: 'Consolidado', icon: <BarChart3 className="w-4 h-4" /> },
         { id: 'relatorios_local', label: 'Por Local', icon: <MapPin className="w-4 h-4" /> },
         { id: 'relatorios_comissao', label: 'Por Comissão', icon: <FileText className="w-4 h-4" /> },
+        { id: 'relatorios_transferencias', label: 'Transferências', icon: <ArrowRightLeft className="w-4 h-4" /> },
+        { id: 'relatorios_pendencias', label: 'Pendências', icon: <AlertTriangle className="w-4 h-4" /> },
       ],
     },
   ];
@@ -760,12 +831,13 @@ function MainApp() {
     setores: 'Setores',
     servidores: 'Cadastro de Servidores',
     comissoes: 'Comissões e Link Único',
-    cronograma: 'Cronograma de Atividades',
-    auditoria: 'Auditoria ao Vivo',
     relatorios_campo: 'Relatórios de Campo',
+    etapa2: '2ª Etapa — Validação da Conferência Anterior',
     relatorios_consolidado: 'Relatório Consolidado',
     relatorios_local: 'Relatório por Local',
     relatorios_comissao: 'Relatório de Atividades da Comissão',
+    relatorios_transferencias: 'Relatório de Transferências Patrimoniais',
+    relatorios_pendencias: 'Relatório de Pendências do Inventário',
   };
 
   const renderNavContent = (onSelect?: () => void) => (
@@ -978,6 +1050,7 @@ function MainApp() {
                 setSectors((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
               }
               onSectorDeleted={(id) => setSectors((prev) => prev.filter((s) => s.id !== id))}
+              onLocationMutated={() => void refreshSummary()}
             />
           )}
 
@@ -996,65 +1069,68 @@ function MainApp() {
             />
           )}
 
-          {(activeTab === 'comissoes' ||
-            activeTab === 'cronograma' ||
-            activeTab === 'auditoria' ||
-            activeTab === 'relatorios_campo') && (
+          {(activeTab === 'comissoes' || activeTab === 'relatorios_campo') && (
             <CommissionsView
               workspaceId={workspaceId}
               role={role}
               servidores={servidores}
               sectors={sectors}
               commissions={commissions}
-              schedules={schedules}
               activityReports={activityReports}
-              auditSessions={auditSessions}
-              initialSubTab={
-                activeTab === 'cronograma'
-                  ? 'cronograma'
-                  : activeTab === 'auditoria'
-                    ? 'auditoria'
-                    : activeTab === 'relatorios_campo'
-                      ? 'relatorio'
-                      : 'comissao'
-              }
+              initialSubTab={activeTab === 'relatorios_campo' ? 'relatorio' : 'comissao'}
               onOpenCommissionPortal={(comm) => setPortalCommissionId(comm.id)}
-              onOpenAuditMobile={(session) =>
-                setFieldView({ mode: 'audit', auditId: session.id })
-              }
               onCommissionCreated={(created) => setCommissions((prev) => [created, ...prev])}
               onCommissionUpdated={(updated) =>
                 setCommissions((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
               }
               onCommissionDeleted={(id) => setCommissions((prev) => prev.filter((c) => c.id !== id))}
-              onScheduleCreated={(created) => setSchedules((prev) => [...prev, created])}
-              onScheduleUpdated={(updated) =>
-                setSchedules((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
-              }
-              onScheduleDeleted={(id) => setSchedules((prev) => prev.filter((s) => s.id !== id))}
-              onReportCreated={(created) => setActivityReports((prev) => [created, ...prev])}
               onReportDeleted={(id) => setActivityReports((prev) => prev.filter((r) => r.id !== id))}
-              onAuditSessionCreated={(created) => setAuditSessions((prev) => [created, ...prev])}
-              onAuditSessionUpdated={(updated) =>
-                setAuditSessions((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
-              }
               onServidorCreated={(created) => setServidores((prev) => [...prev, created])}
-              onAuditChecksLoaded={(sessionId, chks) =>
-                setChecksBySession((prev) => ({ ...prev, [sessionId]: chks }))
+            />
+          )}
+
+          {activeTab === 'etapa2' && (
+            <Stage2View
+              workspaceId={workspaceId}
+              workspaceName={workspaceName}
+              commissions={commissions}
+              initialCommissionId={stage2CommissionId}
+              sectors={sectors}
+              servidores={servidores}
+              assetLocationBuckets={assetLocationBuckets}
+              auditSessions={auditSessions}
+              checksBySession={checksBySession}
+              canWrite={role === 'admin' || role === 'comissao'}
+              onCommissionUpdated={(updated) =>
+                setCommissions((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
               }
+              onCheckSaved={(sessionId, chk) => {
+                setChecksBySession((prev) => {
+                  const existing = prev[sessionId] || [];
+                  const filtered = existing.filter((c) => c.id !== chk.id && c.assetId !== chk.assetId);
+                  return { ...prev, [sessionId]: [chk, ...filtered] };
+                });
+              }}
+              onRefreshChecks={refreshAuditChecks}
             />
           )}
 
           {(activeTab === 'relatorios_consolidado' ||
             activeTab === 'relatorios_local' ||
-            activeTab === 'relatorios_comissao') && (
+            activeTab === 'relatorios_comissao' ||
+            activeTab === 'relatorios_transferencias' ||
+            activeTab === 'relatorios_pendencias') && (
             <ReportsView
               reportMode={
                 activeTab === 'relatorios_local'
                   ? 'por_local'
                   : activeTab === 'relatorios_comissao'
                     ? 'comissao_atividades'
-                    : 'consolidado'
+                    : activeTab === 'relatorios_transferencias'
+                      ? 'transferencias'
+                      : activeTab === 'relatorios_pendencias'
+                        ? 'pendencias'
+                        : 'consolidado'
               }
               workspaceId={workspaceId}
               workspaceName={workspaceName}
@@ -1067,8 +1143,10 @@ function MainApp() {
               auditSessions={auditSessions}
               checksBySession={checksBySession}
               schedules={schedules}
+              assetTransfers={assetTransfers}
               checksLoading={checksLoading}
               onRefreshChecks={refreshAuditChecks}
+              onRefreshTransfers={refreshTransfers}
             />
           )}
         </main>

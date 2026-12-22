@@ -32,6 +32,7 @@ interface AuditStage2PanelProps {
   checks: AuditCheck[];
   candidateNames: string[];
   defaultValidatorName?: string;
+  lockedValidatorName?: string;
   canWrite: boolean;
   publicToken?: string;
   onCheckUpdated: (check: AuditCheck, updatedAsset?: Asset | null, updatedSector?: Sector | null) => void;
@@ -84,6 +85,7 @@ export const AuditStage2Panel: React.FC<AuditStage2PanelProps> = ({
   checks,
   candidateNames,
   defaultValidatorName = '',
+  lockedValidatorName,
   canWrite,
   publicToken,
   onCheckUpdated,
@@ -98,6 +100,7 @@ export const AuditStage2Panel: React.FC<AuditStage2PanelProps> = ({
 
   // Pick a default validator different from session's main responsável when possible
   const [validatorName, setValidatorName] = useState<string>(() => {
+    if (lockedValidatorName?.trim()) return lockedValidatorName.trim();
     const respKey = normalizePersonKey(session.responsavelEquipe);
     const otherFromTeam = (session.integrantesNomes || []).find(
       (n) => normalizePersonKey(n) && normalizePersonKey(n) !== respKey,
@@ -113,13 +116,17 @@ export const AuditStage2Panel: React.FC<AuditStage2PanelProps> = ({
   });
 
   useEffect(() => {
+    if (lockedValidatorName?.trim()) {
+      setValidatorName(lockedValidatorName.trim());
+      return;
+    }
     if (validatorName.trim()) return;
     const respKey = normalizePersonKey(session.responsavelEquipe);
     const other =
       (session.integrantesNomes || []).find((n) => normalizePersonKey(n) !== respKey) ||
       candidateNames.find((n) => normalizePersonKey(n) !== respKey);
     if (other) setValidatorName(other);
-  }, [session.responsavelEquipe, session.integrantesNomes, candidateNames, validatorName]);
+  }, [lockedValidatorName, session.responsavelEquipe, session.integrantesNomes, candidateNames, validatorName]);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<ValidationFilter>('todos');
@@ -326,15 +333,21 @@ export const AuditStage2Panel: React.FC<AuditStage2PanelProps> = ({
             <input
               type="text"
               list="stage2-validator-candidates"
-              disabled={!canWrite || isClosed}
+              disabled={!canWrite || isClosed || Boolean(lockedValidatorName?.trim())}
+              readOnly={Boolean(lockedValidatorName?.trim())}
               maxLength={LIMITS.NAME_MAX}
               value={validatorName}
               onChange={(e) => {
+                if (lockedValidatorName?.trim()) return;
                 setValidatorName(e.target.value);
                 setErrorMsg(null);
               }}
               placeholder="Selecione ou digite outro servidor..."
-              className="w-full px-3 py-2 text-xs sm:text-sm border border-[#C3E3CF] rounded-lg bg-[#F4F9F6] focus:bg-white focus:outline-none focus:border-[#006E3A]"
+              className={`w-full px-3 py-2 text-xs sm:text-sm border border-[#C3E3CF] rounded-lg focus:outline-none focus:border-[#006E3A] ${
+                lockedValidatorName?.trim()
+                  ? 'bg-[#E8F5ED] font-semibold text-[#004222] cursor-not-allowed'
+                  : 'bg-[#F4F9F6] focus:bg-white'
+              }`}
             />
             <datalist id="stage2-validator-candidates">
               {candidateNames.map((n) => (

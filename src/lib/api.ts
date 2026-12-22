@@ -3,6 +3,7 @@ import {
   Asset,
   AssetClassificationBucket,
   AssetLocationBucket,
+  AssetTransfer,
   AuditCheck,
   AuditLogEntry,
   AuditSession,
@@ -60,6 +61,7 @@ export interface BootstrapResponse {
   assetLocationBuckets: AssetLocationBucket[];
   assetClassificationBuckets: AssetClassificationBucket[];
   checksBySession: Record<string, AuditCheck[]>;
+  assetTransfers: AssetTransfer[];
 }
 
 export interface PublicAuditBootstrapResponse {
@@ -74,6 +76,7 @@ export interface PublicAuditBootstrapResponse {
   assets: Asset[];
   checks: AuditCheck[];
   untaggedAssets: UntaggedAsset[];
+  transfers?: AssetTransfer[];
 }
 
 export interface PublicCommissionBootstrapResponse {
@@ -93,6 +96,14 @@ export interface OpenCommissionSectorResponse {
   assets: Asset[];
   checks: AuditCheck[];
   untaggedAssets: UntaggedAsset[];
+  transfers?: AssetTransfer[];
+}
+
+export interface ConfirmTransferResponse {
+  transfer: AssetTransfer;
+  check: AuditCheck;
+  updatedAsset: Asset;
+  updatedSector?: Sector | null;
 }
 
 export const api = {
@@ -468,6 +479,39 @@ export const api = {
     return parseJson(res);
   },
 
+  async getSectorLocationUsage(
+    workspaceId: string,
+    sectorId: string,
+    location: string,
+  ): Promise<{ assetsCount: number; checksCount: number; untaggedCount: number }> {
+    const sp = new URLSearchParams();
+    sp.set('location', location);
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}/location-usage?${sp.toString()}`,
+    );
+    return parseJson(res);
+  },
+
+  async mutateSectorLocation(
+    workspaceId: string,
+    sectorId: string,
+    payload: {
+      action: 'rename' | 'delete';
+      oldLocation: string;
+      newLocation?: string;
+      applyToAssets?: boolean;
+    },
+  ): Promise<Sector> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}/location-action`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
   async upsertAuditCheck(
     workspaceId: string,
     sessionId: string,
@@ -578,17 +622,42 @@ export const api = {
     await parseJson(res);
   },
 
+  async getWorkspaceUntaggedAssets(workspaceId: string): Promise<UntaggedAsset[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/untagged-assets`,
+    );
+    const data = await parseJson<{ items: UntaggedAsset[] }>(res);
+    return data.items;
+  },
+
+  async setCommissionSectorStage2Waiver(
+    workspaceId: string,
+    commissionId: string,
+    sectorId: string,
+    payload: { waived: boolean; motivo?: string; waivedBy?: string },
+  ): Promise<Commission> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/commissions/${encodeURIComponent(commissionId)}/sectors/${encodeURIComponent(sectorId)}/stage2-waiver`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
   async openCommissionSectorAudit(
     workspaceId: string,
     commissionId: string,
     sectorId: string,
     responsavelNome: string,
+    integrantesNomes?: string[],
   ): Promise<OpenCommissionSectorResponse> {
     const res = await authFetch(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/commissions/${encodeURIComponent(commissionId)}/sectors/${encodeURIComponent(sectorId)}/session`,
       {
         method: 'POST',
-        body: JSON.stringify({ responsavelNome }),
+        body: JSON.stringify({ responsavelNome, integrantesNomes }),
       },
     );
     return parseJson(res);
@@ -609,12 +678,27 @@ export const api = {
     return parseJson(res);
   },
 
+  async getPublicStage2Bootstrap(params: {
+    workspaceId: string;
+    commissionId: string;
+    token: string;
+  }): Promise<PublicCommissionBootstrapResponse> {
+    const sp = new URLSearchParams();
+    sp.set('w', params.workspaceId);
+    sp.set('comissao', params.commissionId);
+    const res = await fetch(`/api/public/commission-stage2?${sp.toString()}`, {
+      headers: { 'x-audit-token': params.token },
+    });
+    return parseJson(res);
+  },
+
   async publicOpenCommissionSectorAudit(params: {
     workspaceId: string;
     commissionId: string;
     sectorId: string;
     token: string;
     responsavelNome: string;
+    integrantesNomes?: string[];
   }): Promise<OpenCommissionSectorResponse> {
     const res = await fetch(
       `/api/public/commission/${encodeURIComponent(params.workspaceId)}/${encodeURIComponent(params.commissionId)}/sectors/${encodeURIComponent(params.sectorId)}/session`,
@@ -624,7 +708,10 @@ export const api = {
           'Content-Type': 'application/json',
           'x-audit-token': params.token,
         },
-        body: JSON.stringify({ responsavelNome: params.responsavelNome }),
+        body: JSON.stringify({
+          responsavelNome: params.responsavelNome,
+          integrantesNomes: params.integrantesNomes,
+        }),
       },
     );
     return parseJson(res);
@@ -819,6 +906,113 @@ export const api = {
       },
     );
     await parseJson(res);
+  },
+
+  async lookupAssetCrossSector(
+    workspaceId: string,
+    params: { query: string; excludeSectorId?: string; excludeSectorName?: string },
+  ): Promise<Asset[]> {
+    const sp = new URLSearchParams();
+    sp.set('q', params.query);
+    if (params.excludeSectorId) sp.set('excludeSectorId', params.excludeSectorId);
+    if (params.excludeSectorName) sp.set('excludeSectorName', params.excludeSectorName);
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/cross-sector-lookup?${sp.toString()}`,
+    );
+    const data = await parseJson<{ items: Asset[] }>(res);
+    return data.items;
+  },
+
+  async publicLookupAssetCrossSector(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+    query: string,
+  ): Promise<Asset[]> {
+    const sp = new URLSearchParams();
+    sp.set('q', query);
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/cross-sector-lookup?${sp.toString()}`,
+      { headers: { 'x-audit-token': token } },
+    );
+    const data = await parseJson<{ items: Asset[] }>(res);
+    return data.items;
+  },
+
+  async getWorkspaceTransfers(workspaceId: string): Promise<AssetTransfer[]> {
+    const res = await authFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/transfers`);
+    const data = await parseJson<{ items: AssetTransfer[] }>(res);
+    return data.items;
+  },
+
+  async getSessionTransfers(workspaceId: string, sessionId: string): Promise<AssetTransfer[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/transfers`,
+    );
+    const data = await parseJson<{ items: AssetTransfer[] }>(res);
+    return data.items;
+  },
+
+  async publicGetSessionTransfers(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+  ): Promise<AssetTransfer[]> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/transfers`,
+      { headers: { 'x-audit-token': token } },
+    );
+    const data = await parseJson<{ items: AssetTransfer[] }>(res);
+    return data.items;
+  },
+
+  async confirmCrossSectorTransfer(
+    workspaceId: string,
+    sessionId: string,
+    payload: {
+      assetId: string;
+      localDestino: string;
+      estadoBem?: string;
+      statusBem?: string;
+      conferidoPor?: string;
+      observacao?: string;
+    },
+  ): Promise<ConfirmTransferResponse> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/transfers`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicConfirmCrossSectorTransfer(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+    payload: {
+      assetId: string;
+      localDestino: string;
+      estadoBem?: string;
+      statusBem?: string;
+      conferidoPor?: string;
+      observacao?: string;
+    },
+  ): Promise<ConfirmTransferResponse> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/transfers`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
   },
 
   async publicCreateReport(

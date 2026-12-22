@@ -153,6 +153,11 @@ export const commissions = pgTable(
     objetivo: text('objetivo').default(''),
     status: text('status').notNull().default('ativa'),
     shareToken: text('share_token').default(''),
+    stage2Token: text('stage2_token').default(''),
+    stage2Waivers: jsonb('stage2_waivers')
+      .$type<Record<string, { waived: boolean; motivo: string; waivedBy: string; waivedAt: string }>>()
+      .notNull()
+      .default({}),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -312,4 +317,36 @@ export const auditLogs = pgTable(
   },
   (table) => [index('audit_logs_ws_created_idx').on(table.workspaceId, table.createdAt)],
 );
+
+export const assetTransfers = pgTable(
+  'asset_transfers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id').default(''),
+    commissionId: text('commission_id').default(''),
+    commissionNome: text('commission_nome').default(''),
+    assetId: text('asset_id').notNull(),
+    tombo: text('tombo').notNull(),
+    descricao: text('descricao').notNull(),
+    setorOrigemId: text('setor_origem_id').default(''),
+    setorOrigemNome: text('setor_origem_nome').notNull(),
+    localOrigem: text('local_origem').default(''),
+    setorDestinoId: text('setor_destino_id').default(''),
+    setorDestinoNome: text('setor_destino_nome').notNull(),
+    localDestino: text('local_destino').default(''),
+    estadoBem: text('estado_bem').notNull().default('bom'),
+    statusBem: text('status_bem').notNull().default('em uso'),
+    conferidoPor: text('conferido_por').notNull().default('Auditor'),
+    conferidoUid: text('conferido_uid').notNull().default(''),
+    observacao: text('observacao').default(''),
+    transferredAt: timestamp('transferred_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('asset_transfers_ws_idx').on(table.workspaceId, table.transferredAt),
+  ],
+);
+
 

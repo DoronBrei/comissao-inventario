@@ -116,7 +116,7 @@ export const CommissionActivityReportView: React.FC<CommissionActivityReportView
   activityReports,
   auditSessions,
   checksBySession,
-  schedules,
+  schedules: _schedules = [],
   checksLoading = false,
   onRefreshChecks,
 }) => {
@@ -244,27 +244,6 @@ export const CommissionActivityReportView: React.FC<CommissionActivityReportView
       });
     });
   }, [commissionSessions, checksBySession, dataInicio, dataFim]);
-
-  // Schedules for this commission overlapping the date range
-  const schedulesInPeriod = useMemo(() => {
-    if (!selectedCommission) return [];
-    return schedules
-      .filter((sc) => {
-        if (sc.commissionId !== selectedCommission.id) return false;
-        const scStart = extractDateOnly(sc.dataInicio) || extractDateOnly(sc.dataPrevista);
-        const scEnd = extractDateOnly(sc.dataFim) || extractDateOnly(sc.dataPrevista) || scStart;
-        const doneDate = extractDateOnly(sc.dataConclusao);
-        if (!dataInicio && !dataFim) return true;
-        const overlaps =
-          Boolean(scStart || scEnd) &&
-          (!dataFim || (scStart || scEnd) <= dataFim) &&
-          (!dataInicio || (scEnd || scStart) >= dataInicio);
-        return overlaps || (Boolean(doneDate) && inDateRange(doneDate, dataInicio, dataFim));
-      })
-      .sort((a, b) =>
-        (a.dataInicio || a.dataPrevista || '').localeCompare(b.dataInicio || b.dataPrevista || ''),
-      );
-  }, [selectedCommission, schedules, dataInicio, dataFim]);
 
   // Consolidated rows per registered sector
   const sectorRows = useMemo<SectorConsolidatedRow[]>(() => {
@@ -1311,67 +1290,6 @@ export const CommissionActivityReportView: React.FC<CommissionActivityReportView
           </table>
         </div>
       </section>
-
-      {/* Commission Schedule inside period */}
-      {schedulesInPeriod.length > 0 && (
-        <section className="bg-white border border-[#DCECE2] rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-[#006E3A]" />
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Etapas do Cronograma no Período ({schedulesInPeriod.length})
-              </h3>
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-[#F4F9F6] text-slate-700 border-b border-[#DCECE2]">
-                <tr>
-                  <th className="px-4 py-2.5 text-left font-bold">Etapa / Atividade</th>
-                  <th className="px-3 py-2.5 text-left font-bold">Abrangência</th>
-                  <th className="px-3 py-2.5 text-center font-bold">Início</th>
-                  <th className="px-3 py-2.5 text-center font-bold">Término</th>
-                  <th className="px-3 py-2.5 text-center font-bold">Conclusão</th>
-                  <th className="px-3 py-2.5 text-left font-bold">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {schedulesInPeriod.map((sc) => (
-                  <tr key={sc.id} className="hover:bg-[#F9FCFA]">
-                    <td className="px-4 py-2.5">
-                      <p className="font-semibold text-slate-900">{sc.titulo}</p>
-                      {sc.observacoes && (
-                        <p className="text-[11px] text-slate-500 mt-0.5">{sc.observacoes}</p>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-600">{sc.setorNome || 'Todos os setores'}</td>
-                    <td className="px-3 py-2.5 text-center font-mono-tabular text-slate-600">
-                      {sc.dataInicio ? formatDateBR(sc.dataInicio) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-center font-mono-tabular text-slate-600">
-                      {sc.dataFim
-                        ? formatDateBR(sc.dataFim)
-                        : sc.dataPrevista
-                          ? formatDateBR(sc.dataPrevista)
-                          : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-center font-mono-tabular text-slate-600">
-                      {sc.dataConclusao ? formatDateBR(sc.dataConclusao) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 capitalize text-slate-700">
-                      {sc.status === 'concluida'
-                        ? 'Concluído'
-                        : sc.status === 'em_andamento'
-                          ? 'Em andamento'
-                          : 'Pendente'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
 
       {/* Detailed Activity Reports emitted in period */}
       <section className="bg-white border border-[#DCECE2] rounded-xl overflow-hidden">

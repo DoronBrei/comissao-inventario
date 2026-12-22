@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
   Asset,
+  AssetTransfer,
   ESTADOS_BEM,
   EstadoBem,
   LIMITS,
@@ -8,6 +9,7 @@ import {
   normalizeServidorQra,
   STATUS_BEM,
   StatusBem,
+  toDateObj,
 } from '../types';
 
 export interface AssetRowInput {
@@ -527,4 +529,139 @@ export function downloadServidoresTemplateCSV(
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+const TRANSFER_COLUMNS_HEADERS = [
+  'data/hora',
+  'tombo',
+  'descrição',
+  'setor origem',
+  'local origem',
+  'setor destino',
+  'local destino',
+  'estado do bem',
+  'status do bem',
+  'comissão',
+  'responsável',
+  'observação',
+] as const;
+
+function mapTransferToExportRow(tr: AssetTransfer): Record<string, string> {
+  const dt = toDateObj(tr.transferredAt);
+  return {
+    'data/hora': dt ? dt.toLocaleString('pt-BR') : '',
+    'tombo': tr.tombo,
+    'descrição': tr.descricao,
+    'setor origem': tr.setorOrigemNome,
+    'local origem': tr.localOrigem || '',
+    'setor destino': tr.setorDestinoNome,
+    'local destino': tr.localDestino || '',
+    'estado do bem': tr.estadoBem,
+    'status do bem': tr.statusBem,
+    'comissão': tr.commissionNome || '',
+    'responsável': tr.conferidoPor,
+    'observação': tr.observacao || '',
+  };
+}
+
+export function exportTransfersToExcel(
+  transfers: AssetTransfer[],
+  filename = 'relatorio_transferencias_patrimoniais.xlsx',
+): void {
+  const rows = transfers.map(mapTransferToExportRow);
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...TRANSFER_COLUMNS_HEADERS],
+  });
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Transferências');
+  XLSX.writeFile(workbook, filename);
+}
+
+export function exportTransfersToCSV(
+  transfers: AssetTransfer[],
+  filename = 'relatorio_transferencias_patrimoniais.csv',
+): void {
+  const rows = transfers.map(mapTransferToExportRow);
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...TRANSFER_COLUMNS_HEADERS],
+  });
+  const csv = XLSX.utils.sheet_to_csv(worksheet, { FS: ';' });
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export interface PendenciaExportRow {
+  tipo: string;
+  setor: string;
+  local: string;
+  tombo: string;
+  descricao: string;
+  situacaoSetor: string;
+  responsavel: string;
+  observacao: string;
+}
+
+const PENDENCIA_COLUMNS_HEADERS = [
+  'tipo de pendência',
+  'setor',
+  'localização',
+  'tombo',
+  'descrição',
+  'situação do setor',
+  'responsável',
+  'detalhes / observação',
+] as const;
+
+function mapPendenciaToExportRow(p: PendenciaExportRow): Record<string, string> {
+  return {
+    'tipo de pendência': p.tipo,
+    'setor': p.setor,
+    'localização': p.local,
+    'tombo': p.tombo,
+    'descrição': p.descricao,
+    'situação do setor': p.situacaoSetor,
+    'responsável': p.responsavel,
+    'detalhes / observação': p.observacao,
+  };
+}
+
+export function exportPendenciasToExcel(
+  items: PendenciaExportRow[],
+  filename = 'relatorio_pendencias_inventario.xlsx',
+): void {
+  const rows = items.map(mapPendenciaToExportRow);
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...PENDENCIA_COLUMNS_HEADERS],
+  });
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Pendências');
+  XLSX.writeFile(workbook, filename);
+}
+
+export function exportPendenciasToCSV(
+  items: PendenciaExportRow[],
+  filename = 'relatorio_pendencias_inventario.csv',
+): void {
+  const rows = items.map(mapPendenciaToExportRow);
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: [...PENDENCIA_COLUMNS_HEADERS],
+  });
+  const csv = XLSX.utils.sheet_to_csv(worksheet, { FS: ';' });
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 

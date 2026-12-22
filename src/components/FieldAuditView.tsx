@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
+  ArrowRight,
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -12,6 +15,7 @@ import {
   MapPin,
   MessageSquare,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Tag,
@@ -23,25 +27,26 @@ import { api } from '../lib/api';
 import {
   ActivityReport,
   Asset,
+  AssetTransfer,
   AuditCheck,
   AuditOutcome,
   AuditSession,
   Commission,
   ESTADOS_BEM,
   EstadoBem,
+  formatDateBR,
   LIMITS,
   normalizeServidorNome,
   Sector,
   Servidor,
   STATUS_BEM,
   StatusBem,
+  toDateObj,
   UntaggedAsset,
 } from '../types';
 
-import { AuditStage2Panel } from './AuditStage2Panel';
-
 type AuditFilterKey = 'todos' | 'conferido' | 'nao_conferido' | 'pendente';
-type FieldAuditTab = 'conferencia' | 'etapa2' | 'sem_tombo' | 'relatorio';
+type FieldAuditTab = 'conferencia' | 'sem_tombo' | 'transferencias' | 'relatorio';
 
 interface FieldAuditViewProps {
   workspaceId: string;
@@ -58,10 +63,12 @@ interface FieldAuditViewProps {
   initialAssets?: Asset[];
   initialChecks?: AuditCheck[];
   initialUntaggedAssets?: UntaggedAsset[];
+  initialTransfers?: AssetTransfer[];
   onSignInRequest?: () => void;
   onBackToDesktop: () => void;
   onBackToPortal?: () => void;
   onAssetUpdated?: (updated: Asset) => void;
+  onAssetTransferred?: (transfer: AssetTransfer, updatedAsset: Asset) => void;
   onSectorUpdated?: (updated: Sector) => void;
   onAuditSessionCreated?: (created: AuditSession) => void;
   onAuditSessionUpdated?: (updated: AuditSession) => void;
@@ -320,10 +327,12 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
   initialAssets,
   initialChecks,
   initialUntaggedAssets,
+  initialTransfers,
   onSignInRequest,
   onBackToDesktop,
   onBackToPortal,
   onAssetUpdated,
+  onAssetTransferred,
   onSectorUpdated,
   onAuditSessionCreated,
   onAuditSessionUpdated,
@@ -380,6 +389,17 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
   const [untaggedItems, setUntaggedItems] = useState<UntaggedAsset[]>(
     initialUntaggedAssets || [],
   );
+  const [sessionTransfers, setSessionTransfers] = useState<AssetTransfer[]>(
+    initialTransfers || [],
+  );
+  const [crossSectorMatches, setCrossSectorMatches] = useState<Asset[]>([]);
+  const [crossSectorLoading, setCrossSectorLoading] = useState(false);
+  const [transferNotes, setTransferNotes] = useState<Record<string, string>>({});
+  const [transferringAssetId, setTransferringAssetId] = useState<string | null>(null);
+  const [confirmTransferCandidate, setConfirmTransferCandidate] = useState<Asset | null>(null);
+  const [lastTransferReceipt, setLastTransferReceipt] = useState<AssetTransfer | null>(null);
+  const [printingTransfer, setPrintingTransfer] = useState<AssetTransfer | null>(null);
+
   const [drafts, setDrafts] = useState<Record<string, DraftOverrides>>({});
   const [expandedObsIds, setExpandedObsIds] = useState<Set<string>>(new Set());
 
@@ -454,6 +474,12 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
       setUntaggedItems(initialUntaggedAssets);
     }
   }, [initialUntaggedAssets]);
+
+  useEffect(() => {
+    if (initialTransfers) {
+      setSessionTransfers(initialTransfers);
+    }
+  }, [initialTransfers]);
 
   const selectedRepCommission = useMemo(
     () => commissions.find((c) => c.id === (repCommId || commissions[0]?.id)) || null,
@@ -571,16 +597,30 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
     }
   }, [workspaceId, activeSession?.id, publicToken]);
 
+  const loadSessionTransfers = useCallback(async () => {
+    if (!activeSession?.id || !workspaceId) return;
+    try {
+      const items = publicToken
+        ? await api.publicGetSessionTransfers(workspaceId, activeSession.id, publicToken)
+        : await api.getSessionTransfers(workspaceId, activeSession.id);
+      setSessionTransfers(items);
+    } catch {
+      // Non-blocking refresh
+    }
+  }, [workspaceId, activeSession?.id, publicToken]);
+
   useEffect(() => {
     if (!activeSession?.id) return;
     void loadChecks();
     void loadUntagged();
+    void loadSessionTransfers();
     const timer = window.setInterval(() => {
       void loadChecks();
       void loadUntagged();
+      void loadSessionTransfers();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [activeSession?.id, loadChecks, loadUntagged]);
+  }, [activeSession?.id, loadChecks, loadUntagged, loadSessionTransfers]);
 
   const scopedAssets = useMemo(() => {
     return loadedAssets.filter((a) => {
@@ -703,6 +743,16 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
       untaggedVinculados,
     };
   }, [scopedAssets, checksMap, untaggedItems]);
+
+  const sessionTransfersByAssetId = useMemo(() => {
+    const map = new Map<string, AssetTransfer>();
+    sessionTransfers.forEach((tr) => {
+      if (!map.has(tr.assetId)) {
+        map.set(tr.assetId, tr);
+      }
+    });
+    return map;
+  }, [sessionTransfers]);
 
   const linkableAssets = useMemo(() => {
     const q = linkSearch.trim().toLowerCase();
@@ -1115,6 +1165,152 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
     }
   };
 
+  const hasExactTomboInSector = useMemo(() => {
+    const norm = search.trim().toLowerCase().replace(/\s+/g, '');
+    if (!norm) return false;
+    return scopedAssets.some(
+      (a) => a.tombo.trim().toLowerCase().replace(/\s+/g, '') === norm,
+    );
+  }, [scopedAssets, search]);
+
+  const runCrossSectorLookup = useCallback(
+    async (rawQuery: string) => {
+      const clean = rawQuery.trim();
+      const norm = clean.toLowerCase().replace(/\s+/g, '');
+      if (
+        !workspaceId ||
+        !activeSession?.id ||
+        effectiveMode !== 'audit' ||
+        norm.length < 2 ||
+        !targetSectorName ||
+        targetSectorName === 'Todos os Setores'
+      ) {
+        setCrossSectorMatches([]);
+        return;
+      }
+
+      setCrossSectorLoading(true);
+      try {
+        const items = publicToken
+          ? await api.publicLookupAssetCrossSector(
+              workspaceId,
+              activeSession.id,
+              publicToken,
+              clean,
+            )
+          : await api.lookupAssetCrossSector(workspaceId, {
+              query: clean,
+              excludeSectorId: targetSectorId || undefined,
+              excludeSectorName: targetSectorName,
+            });
+        setCrossSectorMatches(items);
+      } catch {
+        setCrossSectorMatches([]);
+      } finally {
+        setCrossSectorLoading(false);
+      }
+    },
+    [workspaceId, activeSession?.id, effectiveMode, targetSectorId, targetSectorName, publicToken],
+  );
+
+  useEffect(() => {
+    const clean = search.trim();
+    const norm = clean.toLowerCase().replace(/\s+/g, '');
+    if (
+      !activeSession?.id ||
+      effectiveMode !== 'audit' ||
+      norm.length < 2 ||
+      hasExactTomboInSector ||
+      !targetSectorName ||
+      targetSectorName === 'Todos os Setores'
+    ) {
+      setCrossSectorMatches([]);
+      setCrossSectorLoading(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runCrossSectorLookup(clean);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [search, activeSession?.id, effectiveMode, hasExactTomboInSector, targetSectorName, runCrossSectorLookup]);
+
+  const handleConfirmCrossSectorTransfer = async (candidate: Asset) => {
+    if (!activeSession || isClosed) return;
+    if (!requireWorkLocation()) return;
+
+    const chosenLocal = activeWorkLocation.trim().slice(0, LIMITS.LOCALIZACAO_MAX);
+    const chosenObs = (transferNotes[candidate.id] || '').trim().slice(0, 260);
+    const chosenAuditor = normalizeServidorNome(auditorName || defaultUserName || 'Auditor').slice(
+      0,
+      LIMITS.NAME_MAX,
+    );
+
+    setTransferringAssetId(candidate.id);
+    setActionError(null);
+    try {
+      const payload = {
+        assetId: candidate.id,
+        localDestino: chosenLocal,
+        estadoBem: candidate.estadoBem,
+        statusBem: candidate.statusBem,
+        conferidoPor: chosenAuditor,
+        observacao: chosenObs,
+      };
+      const res = publicToken
+        ? await api.publicConfirmCrossSectorTransfer(
+            workspaceId,
+            activeSession.id,
+            publicToken,
+            payload,
+          )
+        : await api.confirmCrossSectorTransfer(workspaceId, activeSession.id, payload);
+
+      setLoadedAssets((prev) => {
+        const exists = prev.some((a) => a.id === res.updatedAsset.id);
+        return exists
+          ? prev.map((a) => (a.id === res.updatedAsset.id ? res.updatedAsset : a))
+          : [res.updatedAsset, ...prev];
+      });
+      setChecksMap((prev) => {
+        const next = new Map(prev);
+        next.set(res.updatedAsset.id, res.check);
+        return next;
+      });
+      if (res.updatedSector) {
+        onSectorUpdated?.(res.updatedSector);
+      } else if (
+        chosenLocal &&
+        !savedLocations.some((l) => l.toLowerCase() === chosenLocal.toLowerCase())
+      ) {
+        setSavedLocations((prev) =>
+          [...prev, chosenLocal].sort((a, b) => a.localeCompare(b, 'pt-BR')),
+        );
+      }
+      setSessionTransfers((prev) => [res.transfer, ...prev]);
+      onCheckSaved?.(activeSession.id, res.check);
+      onAssetUpdated?.(res.updatedAsset);
+      onAssetTransferred?.(res.transfer, res.updatedAsset);
+
+      setCrossSectorMatches((prev) => prev.filter((item) => item.id !== candidate.id));
+      setLastTransferReceipt(res.transfer);
+      setHighlightedAssetId(res.updatedAsset.id);
+      setSearch('');
+      showTempFeedback(
+        `Tombo ${res.transfer.tombo} transferido de "${res.transfer.setorOrigemNome}" para "${res.transfer.setorDestinoNome}" (${res.transfer.localDestino}) e marcado como conferido.`,
+      );
+      window.setTimeout(() => {
+        setHighlightedAssetId((curr) => (curr === res.updatedAsset.id ? null : curr));
+      }, 3000);
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : 'Erro ao confirmar transferência do bem.',
+      );
+    } finally {
+      setTransferringAssetId(null);
+    }
+  };
+
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return;
     const raw = search.trim().toLowerCase().replace(/\s+/g, '');
@@ -1131,6 +1327,8 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
       window.setTimeout(() => {
         setHighlightedAssetId((curr) => (curr === exact.id ? null : curr));
       }, 2500);
+    } else if (activeSession && effectiveMode === 'audit' && raw.length >= 2) {
+      void runCrossSectorLookup(search.trim());
     }
   };
 
@@ -1165,9 +1363,20 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
         stats.divergencias > 0 ? `, ${stats.divergencias} com divergência` : ''
       }${
         stats.pendentes > 0 ? ` e ${stats.pendentes} ainda não inventariado(s)` : ''
+      }${
+        sessionTransfers.length > 0
+          ? `, com ${sessionTransfers.length} transferência(s) de bem(ns) de outro(s) setor(es)`
+          : ''
       } de um total de ${stats.total} bem(ns).${locText}`.slice(0, 500);
 
       const pendLines: string[] = [];
+      if (sessionTransfers.length > 0) {
+        pendLines.push(
+          `Transferências confirmadas (${sessionTransfers.length}): ${sessionTransfers
+            .map((t) => `${t.tombo} (${t.setorOrigemNome} -> ${t.setorDestinoNome}/${t.localDestino})`)
+            .join('; ')}`,
+        );
+      }
       if (manualList.length > 0) {
         pendLines.push(`Tombo manual (${manualList.length}): ${manualList.join('; ')}`);
       }
@@ -1200,7 +1409,16 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
       }
       setReportSuccess(false);
     },
-    [scopedAssets, checksMap, untaggedItems, targetSectorName, stats, activeSession?.commissionId, commissions],
+    [
+      scopedAssets,
+      checksMap,
+      untaggedItems,
+      sessionTransfers,
+      targetSectorName,
+      stats,
+      activeSession?.commissionId,
+      commissions,
+    ],
   );
 
   // Auto-populate report fields whenever opening the Relatório tab (keeping Parecer Conclusivo manual)
@@ -1288,9 +1506,9 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F9F6] pb-28">
+    <div className="min-h-screen bg-[#F4F9F6] pb-28 print:bg-white print:pb-0">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#C3E3CF] px-3 sm:px-5 flex items-center justify-between gap-2">
+      <header className={`sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#C3E3CF] px-3 sm:px-5 flex items-center justify-between gap-2 no-print`}>
         {onBackToPortal ? (
           <button
             type="button"
@@ -1357,7 +1575,7 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto p-3 sm:p-5 space-y-4">
+      <main className={`max-w-7xl mx-auto p-3 sm:p-5 space-y-4 ${printingTransfer ? 'no-print' : ''}`}>
         {actionError && (
           <div className="flex items-start justify-between gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
             <div className="flex items-center gap-2">
@@ -1398,18 +1616,6 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('etapa2')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                activeTab === 'etapa2'
-                  ? 'bg-[#006E3A] text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-[#E8F5ED] hover:text-[#004222]'
-              }`}
-            >
-              <UserCheck className="w-4 h-4" />
-              2ª Etapa — Validação ({stats.validadosEtapa2}/{stats.totalConferidos + stats.totalNaoConferidos})
-            </button>
-            <button
-              type="button"
               onClick={() => setActiveTab('sem_tombo')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                 activeTab === 'sem_tombo'
@@ -1419,6 +1625,18 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
             >
               <Tag className="w-4 h-4" />
               Sem Tombo ({stats.untaggedPendentes} pendente{stats.untaggedPendentes === 1 ? '' : 's'})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('transferencias')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'transferencias'
+                  ? 'bg-[#006E3A] text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-[#E8F5ED] hover:text-[#004222]'
+              }`}
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              Transferências ({sessionTransfers.length})
             </button>
             <button
               type="button"
@@ -1800,6 +2018,229 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
           </div>
         </div>
 
+        {/* Confirmed Transfer Banner with Direct Specific Report Access */}
+        {lastTransferReceipt && (
+          <div className="rounded-xl border-2 border-[#006E3A] bg-[#E8F5ED] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold bg-[#006E3A] text-white rounded">
+                  <ArrowRightLeft className="w-3 h-3" />
+                  Transferência Registrada
+                </span>
+                <span className="font-mono-tabular text-xs font-bold text-[#004222]">
+                  Tombo {lastTransferReceipt.tombo}
+                </span>
+              </div>
+              <p className="text-xs text-slate-800">
+                <strong>{lastTransferReceipt.descricao}</strong> — transferido de{' '}
+                <strong>{lastTransferReceipt.setorOrigemNome}</strong>
+                {lastTransferReceipt.localOrigem ? ` (${lastTransferReceipt.localOrigem})` : ''} para{' '}
+                <strong>{lastTransferReceipt.setorDestinoNome}</strong> ({lastTransferReceipt.localDestino}).
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPrintingTransfer(lastTransferReceipt)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Relatório da Transferência
+              </button>
+              <button
+                type="button"
+                onClick={() => setLastTransferReceipt(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                aria-label="Fechar aviso"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Cross-Sector Lookup Results (Highlighted in RED when found in another sector) */}
+        {effectiveMode === 'audit' &&
+          search.trim().length >= 2 &&
+          !hasExactTomboInSector &&
+          (crossSectorLoading || crossSectorMatches.length > 0) && (
+            <div className="rounded-xl border-2 border-red-500 bg-red-50/90 p-4 space-y-3 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-red-600 text-white shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-red-900">
+                      {crossSectorLoading
+                        ? 'Verificando tombo em outros setores do banco de dados...'
+                        : `Tombo não pertence ao setor ${targetSectorName} — localizado em outro setor (${crossSectorMatches.length})`}
+                    </h3>
+                    <p className="text-xs text-red-800 mt-0.5">
+                      Confira cuidadosamente as especificações abaixo. Ao confirmar o tombo, o item será transferido para{' '}
+                      <strong>{targetSectorName}</strong>
+                      {activeWorkLocation ? ` (${activeWorkLocation})` : ''} e marcado como conferido.
+                    </p>
+                  </div>
+                </div>
+                {crossSectorLoading && (
+                  <Loader2 className="w-4 h-4 text-red-700 animate-spin shrink-0 mt-1" />
+                )}
+              </div>
+
+              {crossSectorMatches.length > 0 && (
+                <div className="space-y-3">
+                  {crossSectorMatches.map((candidate) => {
+                    const isTransferring = transferringAssetId === candidate.id;
+                    return (
+                      <div
+                        key={candidate.id}
+                        className="rounded-xl border-2 border-red-400 bg-white p-4 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-red-100 pb-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide bg-red-600 text-white rounded">
+                                Encontrado em Outro Setor
+                              </span>
+                              <span className="font-mono-tabular text-sm font-extrabold text-red-900">
+                                Tombo: {candidate.tombo}
+                              </span>
+                            </div>
+                            <p className="text-sm font-bold text-slate-900 leading-snug">
+                              {candidate.descricao}
+                            </p>
+                          </div>
+                          <div className="text-xs bg-red-50 border border-red-200 rounded-lg px-3 py-2 shrink-0">
+                            <span className="block text-[10px] font-bold uppercase text-red-700">
+                              Cadastro Atual (Origem)
+                            </span>
+                            <span className="font-bold text-red-950 block">{candidate.setor}</span>
+                            <span className="text-red-800 block">
+                              {candidate.localizacaoFisica || 'Sem localização cadastrada'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Full Specifications Check */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                              Estado / Conservação
+                            </span>
+                            <span className="font-semibold capitalize text-slate-900">
+                              {candidate.estadoBem}
+                            </span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                              Status de Uso
+                            </span>
+                            <span className="font-semibold capitalize text-slate-900">
+                              {candidate.statusBem}
+                            </span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                              Situação Patrimonial
+                            </span>
+                            <span className="font-semibold text-slate-900">
+                              {candidate.status || 'Tombado'}
+                            </span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                              Data Tombamento
+                            </span>
+                            <span className="font-semibold font-mono-tabular text-slate-900">
+                              {candidate.dataTombamento ? formatDateBR(candidate.dataTombamento) : '—'}
+                            </span>
+                          </div>
+                          {(candidate.placa || candidate.chassi) && (
+                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 col-span-2">
+                              <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                                Placa / Chassi
+                              </span>
+                              <span className="font-semibold font-mono-tabular text-slate-900">
+                                {[candidate.placa, candidate.chassi].filter(Boolean).join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                          {(candidate.numeroNotaFiscal || candidate.notaEmpenho) && (
+                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 col-span-2">
+                              <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                                Nota Fiscal / Empenho
+                              </span>
+                              <span className="font-semibold font-mono-tabular text-slate-900">
+                                {[candidate.numeroNotaFiscal, candidate.notaEmpenho]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Transfer Route Preview & Action */}
+                        <div className="flex flex-col md:flex-row md:items-center gap-2.5 pt-2 border-t border-red-100">
+                          <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
+                            <div className="inline-flex items-center gap-1.5 text-xs text-red-900 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2 shrink-0">
+                              <span className="font-semibold truncate max-w-[140px]">
+                                {candidate.setor}
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                              <span className="font-bold text-[#004222] truncate max-w-[180px]">
+                                {targetSectorName}
+                                {activeWorkLocation ? ` (${activeWorkLocation})` : ' (selecione local)'}
+                              </span>
+                            </div>
+                            <input
+                              type="text"
+                              disabled={isClosed || isTransferring}
+                              value={transferNotes[candidate.id] || ''}
+                              maxLength={240}
+                              onChange={(e) =>
+                                setTransferNotes((prev) => ({
+                                  ...prev,
+                                  [candidate.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Observação da transferência (opcional)..."
+                              className="flex-1 min-h-[38px] px-3 py-1.5 text-xs bg-white border border-red-200 rounded-lg focus:outline-none focus:border-red-500"
+                            />
+                          </div>
+
+                          {!isClosed && (
+                            <button
+                              type="button"
+                              disabled={isTransferring}
+                              onClick={() => {
+                                if (!requireWorkLocation()) return;
+                                setConfirmTransferCandidate(candidate);
+                              }}
+                              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-bold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap cursor-pointer shrink-0"
+                            >
+                              {isTransferring ? (
+                                <>
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                  Transferindo...
+                                </>
+                              ) : (
+                                <>
+                                  <ArrowRightLeft className="w-4 h-4" />
+                                  Confirmar Tombo e Transferir
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
         {/* Asset List */}
         {loadingAssets ? (
           <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
@@ -1807,12 +2248,16 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
             <p className="text-sm font-semibold text-slate-900">Carregando bens do setor...</p>
           </div>
         ) : filteredAssets.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-            <p className="text-sm font-semibold text-slate-900">Nenhum bem encontrado</p>
-            <p className="text-xs text-slate-500 mt-1">
-              Ajuste o número de tombo ou o filtro de conferência aplicado.
-            </p>
-          </div>
+          crossSectorMatches.length === 0 && !crossSectorLoading ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+              <p className="text-sm font-semibold text-slate-900">
+                Nenhum bem encontrado neste setor nem nos demais setores
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Verifique o número de tombo digitado, o filtro aplicado ou registre na aba &ldquo;Sem Tombo&rdquo;.
+              </p>
+            </div>
+          ) : null
         ) : (
           <>
             {/* DESKTOP TABLE (>= md) */}
@@ -1860,12 +2305,21 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                             className={`${rowBg} hover:bg-[#EDF7F1] transition-colors align-top`}
                           >
                             <td className="px-3.5 py-3">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-mono-tabular font-bold text-sm text-[#004222]">
                                   {asset.tombo}
                                 </span>
                                 {isSaving && (
                                   <Loader2 className="w-3.5 h-3.5 text-[#006E3A] animate-spin" />
+                                )}
+                                {sessionTransfersByAssetId.has(asset.id) && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-800 border border-red-200 rounded"
+                                    title={`Transferido de ${sessionTransfersByAssetId.get(asset.id)?.setorOrigemNome}`}
+                                  >
+                                    <ArrowRightLeft className="w-2.5 h-2.5" />
+                                    Transferido de {sessionTransfersByAssetId.get(asset.id)?.setorOrigemNome}
+                                  </span>
                                 )}
                               </div>
                               <p className="text-slate-700 mt-0.5 leading-snug line-clamp-2">
@@ -2079,12 +2533,18 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono-tabular font-bold text-sm text-[#004222]">
                             {asset.tombo}
                           </span>
                           {isSaving && (
                             <Loader2 className="w-3.5 h-3.5 text-[#006E3A] animate-spin" />
+                          )}
+                          {sessionTransfersByAssetId.has(asset.id) && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-800 border border-red-200 rounded">
+                              <ArrowRightLeft className="w-2.5 h-2.5" />
+                              Transferido de {sessionTransfersByAssetId.get(asset.id)?.setorOrigemNome}
+                            </span>
                           )}
                         </div>
                         <p className="text-xs font-medium text-slate-900 mt-0.5 leading-snug">
@@ -2301,45 +2761,6 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
         </>
         )}
 
-        {/* TAB: 2ª Etapa — Validação da Conferência Anterior */}
-        {effectiveMode === 'audit' && activeTab === 'etapa2' && activeSession && (
-          <AuditStage2Panel
-            workspaceId={workspaceId}
-            session={activeSession}
-            checks={Array.from(checksMap.values())}
-            candidateNames={teamCandidateNames}
-            defaultValidatorName={
-              defaultUserName && defaultUserName.toLowerCase() !== auditorName.trim().toLowerCase()
-                ? defaultUserName
-                : ''
-            }
-            canWrite={isPublicMode || canWrite}
-            publicToken={publicToken}
-            onCheckUpdated={(updatedCheck, updatedAsset, updatedSector) => {
-              setChecksMap((prev) => {
-                const next = new Map(prev);
-                next.set(updatedCheck.assetId, updatedCheck);
-                return next;
-              });
-              onCheckSaved?.(activeSession.id, updatedCheck);
-              if (updatedAsset) {
-                setLoadedAssets((prev) =>
-                  prev.map((a) => (a.id === updatedAsset.id ? updatedAsset : a)),
-                );
-                onAssetUpdated?.(updatedAsset);
-              }
-              if (updatedSector) {
-                onSectorUpdated?.(updatedSector);
-              }
-              showTempFeedback(
-                updatedCheck.validadoEtapa2
-                  ? `Item ${updatedCheck.tombo} validado na 2ª etapa por ${updatedCheck.validadoPor}.`
-                  : `Validação do item ${updatedCheck.tombo} removida.`,
-              );
-            }}
-          />
-        )}
-
         {/* TAB 2: Bens Sem Tombo (para cruzamento posterior) */}
         {effectiveMode === 'audit' && activeTab === 'sem_tombo' && (
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
@@ -2552,6 +2973,115 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* TAB: Transferências de Bens Entre Setores */}
+        {effectiveMode === 'audit' && activeTab === 'transferencias' && (
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-[#004222] flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-[#006E3A]" />
+                  Relatório de Transferências — {targetSectorName}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Bens originalmente alocados em outros setores que foram localizados e transferidos durante esta conferência in loco.
+                </p>
+              </div>
+              {sessionTransfers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer shrink-0 no-print"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Imprimir Relatório da Sessão
+                </button>
+              )}
+            </div>
+
+            {sessionTransfers.length === 0 ? (
+              <div className="py-10 text-center space-y-1.5">
+                <ArrowRightLeft className="w-7 h-7 text-slate-300 mx-auto" />
+                <p className="text-sm font-semibold text-slate-800">
+                  Nenhuma transferência registrada nesta conferência
+                </p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Na aba 1ª Etapa — Conferência, digite um número de tombo. Se o item pertencer a outro setor do banco de dados, ele será destacado em vermelho para confirmação e transferência.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-[#EBF5EF] border-b border-[#C3E3CF] text-[#004222] font-semibold">
+                    <tr>
+                      <th className="px-3 py-2.5">Tombo / Bem</th>
+                      <th className="px-3 py-2.5">Setor / Local de Origem</th>
+                      <th className="px-3 py-2.5">Setor / Local de Destino</th>
+                      <th className="px-3 py-2.5">Responsável / Data</th>
+                      <th className="px-3 py-2.5">Observação</th>
+                      <th className="px-3 py-2.5 text-right no-print">Guia</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sessionTransfers.map((tr) => {
+                      const dt = toDateObj(tr.transferredAt);
+                      return (
+                        <tr key={tr.id} className="align-top">
+                          <td className="px-3 py-2.5">
+                            <span className="font-mono-tabular font-bold text-[#004222] block">
+                              {tr.tombo}
+                            </span>
+                            <span className="text-slate-800 font-medium line-clamp-2">
+                              {tr.descricao}
+                            </span>
+                            <span className="text-[11px] capitalize text-slate-500 block mt-0.5">
+                              {tr.estadoBem} · {tr.statusBem}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span className="font-semibold text-red-800 block">
+                              {tr.setorOrigemNome}
+                            </span>
+                            <span className="text-slate-500 block">
+                              {tr.localOrigem || 'Sem local'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span className="font-semibold text-[#006E3A] block">
+                              {tr.setorDestinoNome}
+                            </span>
+                            <span className="text-slate-600 block">{tr.localDestino}</span>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span className="font-medium text-slate-800 block">
+                              {tr.conferidoPor}
+                            </span>
+                            <span className="text-[11px] font-mono-tabular text-slate-500 block">
+                              {dt ? dt.toLocaleString('pt-BR') : '—'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600 max-w-[200px]">
+                            {tr.observacao || '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right no-print">
+                            <button
+                              type="button"
+                              onClick={() => setPrintingTransfer(tr)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer whitespace-nowrap"
+                            >
+                              <Printer className="w-3 h-3" />
+                              Imprimir Guia
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -2783,6 +3313,42 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                       />
                     </div>
 
+                    {sessionTransfers.length > 0 && (
+                      <div className="p-3.5 rounded-xl bg-red-50/60 border border-red-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-red-900 inline-flex items-center gap-1.5">
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            Transferências realizadas nesta conferência ({sessionTransfers.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('transferencias')}
+                            className="text-[11px] font-semibold text-red-800 hover:underline cursor-pointer"
+                          >
+                            Abrir guia de transferências
+                          </button>
+                        </div>
+                        <ul className="space-y-1 text-xs text-slate-700">
+                          {sessionTransfers.slice(0, 6).map((tr) => (
+                            <li key={tr.id} className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-tabular font-bold text-[#004222]">
+                                {tr.tombo}
+                              </span>
+                              <span className="truncate max-w-[220px]">{tr.descricao}</span>
+                              <span className="text-red-800">
+                                ({tr.setorOrigemNome} → {tr.setorDestinoNome} / {tr.localDestino})
+                              </span>
+                            </li>
+                          ))}
+                          {sessionTransfers.length > 6 && (
+                            <li className="text-[11px] text-slate-500">
+                              + {sessionTransfers.length - 6} outra(s) transferência(s)
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
                     {!isClosed && !isPublicMode && canWrite && activeSession && (
                       <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
                         <input
@@ -2814,7 +3380,7 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
 
       {/* Sticky Consolidation Bar (visible on Conferência & Sem Tombo tabs) */}
       {effectiveMode === 'audit' && activeTab !== 'relatorio' && (
-        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#C3E3CF] px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
+        <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#C3E3CF] px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] no-print">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <span className="font-semibold text-emerald-800 font-mono-tabular">
@@ -2940,6 +3506,260 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Guia / Relatório Específico de Transferência Patrimonial */}
+      {printingTransfer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 print:static print:inset-auto print:bg-white print:p-0">
+          <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden print:shadow-none print:border-0 print:max-w-none print:rounded-none">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 no-print">
+              <h3 className="text-sm sm:text-base font-bold text-[#004222] flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-[#006E3A]" />
+                Guia de Transferência Patrimonial
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Imprimir Guia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintingTransfer(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-5 text-xs text-slate-800 max-h-[82vh] overflow-y-auto print:max-h-none print:overflow-visible print:p-0">
+              <div className="border-b border-slate-200 pb-3 flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#006E3A]">
+                    {workspaceName || 'Inventário Patrimonial'}
+                  </p>
+                  <h4 className="text-base font-bold text-[#004222] mt-0.5">
+                    Termo de Transferência de Bem em Auditoria in Loco
+                  </h4>
+                  {printingTransfer.commissionNome && (
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Comissão: <strong>{printingTransfer.commissionNome}</strong>
+                    </p>
+                  )}
+                </div>
+                <div className="text-right font-mono-tabular">
+                  <span className="block text-[10px] uppercase text-slate-500">Data / Hora</span>
+                  <span className="font-semibold">
+                    {toDateObj(printingTransfer.transferredAt)?.toLocaleString('pt-BR') || '—'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-mono-tabular text-sm font-extrabold text-[#004222]">
+                    Tombo: {printingTransfer.tombo}
+                  </span>
+                  <span className="capitalize text-slate-600">
+                    Estado: <strong>{printingTransfer.estadoBem}</strong> · Status:{' '}
+                    <strong>{printingTransfer.statusBem}</strong>
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-slate-900">
+                  {printingTransfer.descricao}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-red-700">
+                    Setor / Local de Origem (Anterior)
+                  </span>
+                  <p className="text-sm font-bold text-red-950">
+                    {printingTransfer.setorOrigemNome}
+                  </p>
+                  <p className="text-xs text-red-800">
+                    {printingTransfer.localOrigem || 'Sem sublocalização cadastrada'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#E8F5ED] border border-[#C3E3CF] space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-[#006E3A]">
+                    Setor / Local de Destino (Atual)
+                  </span>
+                  <p className="text-sm font-bold text-[#004222]">
+                    {printingTransfer.setorDestinoNome}
+                  </p>
+                  <p className="text-xs text-[#004D28]">
+                    {printingTransfer.localDestino || 'Sem sublocalização'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-lg border border-slate-200">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                    Responsável pela Conferência e Transferência
+                  </span>
+                  <span className="font-bold text-slate-900 mt-0.5 block">
+                    {printingTransfer.conferidoPor}
+                  </span>
+                </div>
+                <div className="p-3 rounded-lg border border-slate-200">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                    Registro / Sessão
+                  </span>
+                  <span className="font-mono-tabular text-slate-700 mt-0.5 block">
+                    {printingTransfer.sessionId || printingTransfer.id}
+                  </span>
+                </div>
+              </div>
+
+              {printingTransfer.observacao && (
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500 mb-0.5">
+                    Observação
+                  </span>
+                  <p className="text-slate-800">{printingTransfer.observacao}</p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-6 pt-8 text-center text-[11px] text-slate-600">
+                <div className="border-t border-slate-400 pt-2">
+                  {printingTransfer.conferidoPor}
+                  <span className="block text-[10px] text-slate-400">
+                    Responsável pela Conferência
+                  </span>
+                </div>
+                <div className="border-t border-slate-400 pt-2">
+                  Responsável pelo Setor de Destino
+                  <span className="block text-[10px] text-slate-400">
+                    {printingTransfer.setorDestinoNome}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal: Confirmação de Transferência (Duplo Controle) */}
+      {confirmTransferCandidate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
+          <div className="w-full max-w-lg rounded-2xl bg-white border-2 border-red-300 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 bg-red-50 border-b border-red-200">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-red-700 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-red-950">
+                    Confirmação de Transferência (Duplo Controle)
+                  </h3>
+                  <p className="text-[11px] text-red-800">
+                    Confira os dados do bem antes de efetivar a movimentação entre setores.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={transferringAssetId === confirmTransferCandidate.id}
+                onClick={() => setConfirmTransferCandidate(null)}
+                className="p-1.5 text-red-500 hover:text-red-900 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-sm font-extrabold text-red-900">
+                    Tombo: {confirmTransferCandidate.tombo}
+                  </span>
+                  <span className="text-[11px] capitalize text-slate-600">
+                    {confirmTransferCandidate.estadoBem} · {confirmTransferCandidate.statusBem}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-slate-900 leading-snug">
+                  {confirmTransferCandidate.descricao}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-red-50/70 border border-red-200">
+                  <span className="block text-[10px] font-bold uppercase text-red-700">
+                    Setor / Local de Origem
+                  </span>
+                  <p className="font-bold text-red-950 mt-0.5">
+                    {confirmTransferCandidate.setor}
+                  </p>
+                  <p className="text-[11px] text-red-800">
+                    {confirmTransferCandidate.localizacaoFisica || 'Sem sublocalização'}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#E8F5ED] border border-[#C3E3CF]">
+                  <span className="block text-[10px] font-bold uppercase text-[#006E3A]">
+                    Setor / Local de Destino
+                  </span>
+                  <p className="font-bold text-[#004222] mt-0.5">{targetSectorName}</p>
+                  <p className="text-[11px] text-[#004D28]">
+                    {activeWorkLocation || '—'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
+                Ao confirmar, este bem será transferido definitivamente no patrimônio para{' '}
+                <strong>{targetSectorName}</strong> ({activeWorkLocation}), marcado como{' '}
+                <strong>Conferido</strong> por{' '}
+                <strong>{normalizeServidorNome(auditorName || defaultUserName || 'Auditor')}</strong>{' '}
+                e registrado no Relatório de Transferências.
+              </div>
+
+              {transferNotes[confirmTransferCandidate.id] && (
+                <div className="p-2.5 rounded-lg border border-slate-200 text-[11px] text-slate-700">
+                  <strong>Observação:</strong> {transferNotes[confirmTransferCandidate.id]}
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={transferringAssetId === confirmTransferCandidate.id}
+                  onClick={() => setConfirmTransferCandidate(null)}
+                  className="px-4 py-2.5 text-xs font-semibold text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-40"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={transferringAssetId === confirmTransferCandidate.id}
+                  onClick={async () => {
+                    const target = confirmTransferCandidate;
+                    await handleConfirmCrossSectorTransfer(target);
+                    setConfirmTransferCandidate(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {transferringAssetId === confirmTransferCandidate.id ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Confirmando Transferência...
+                    </>
+                  ) : (
+                    <>
+                      <ArrowRightLeft className="w-4 h-4" />
+                      Confirmar Transferência Definitiva
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
