@@ -12,6 +12,7 @@ import {
   commissionSchedules,
   sectors,
   servidores,
+  untaggedAssets,
   users,
   workspaceMembers,
   workspaces,
@@ -1398,13 +1399,24 @@ export async function createSchedule(
     commissionId: string;
     titulo: string;
     setorNome?: string;
-    responsavelNome: string;
-    dataPrevista: string;
+    responsavelNome?: string;
+    dataInicio?: string;
+    dataFim?: string;
+    dataPrevista?: string;
     observacoes?: string;
   },
 ) {
   try {
     await assertWorkspaceAccess(workspaceId, uid, true);
+    const dataInicio = (input.dataInicio || '').trim().slice(0, 20);
+    const dataFim = (input.dataFim || input.dataPrevista || '').trim().slice(0, 20);
+    if (dataInicio && dataFim && dataFim < dataInicio) {
+      throw new AppHttpError(400, 'A data de término não pode ser anterior à data de início.');
+    }
+    const dataPrevista = dataFim || dataInicio;
+    if (!dataPrevista) {
+      throw new AppHttpError(400, 'Informe a data de início e/ou término da etapa.');
+    }
     const [created] = await db
       .insert(commissionSchedules)
       .values({
@@ -1412,9 +1424,15 @@ export async function createSchedule(
         workspaceId,
         commissionId: input.commissionId,
         titulo: input.titulo.trim().slice(0, 160),
-        setorNome: (input.setorNome || '').trim().slice(0, 120),
-        responsavelNome: normalizeServidorNome(input.responsavelNome).slice(0, 120),
-        dataPrevista: input.dataPrevista.slice(0, 20),
+        setorNome: (input.setorNome || 'Todos os setores').trim().slice(0, 120),
+        responsavelNome: (
+          input.responsavelNome?.trim()
+            ? normalizeServidorNome(input.responsavelNome)
+            : 'Todos os integrantes da comissão'
+        ).slice(0, 120),
+        dataInicio,
+        dataFim,
+        dataPrevista,
         dataConclusao: '',
         status: 'pendente',
         observacoes: (input.observacoes || '').trim().slice(0, 500),
@@ -1491,7 +1509,24 @@ export async function createActivityReport(
   },
 ) {
   try {
-    await assertWorkspaceAccess(workspaceId, uid, true);
+    if (input.auditSessionId) {
+      await assertWorkspaceAccess(workspaceId, uid, false);
+      const [sess] = await db
+        .select({ id: auditSessions.id })
+        .from(auditSessions)
+        .where(
+          and(
+            eq(auditSessions.id, input.auditSessionId),
+            eq(auditSessions.workspaceId, workspaceId),
+          ),
+        )
+        .limit(1);
+      if (!sess) {
+        throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+      }
+    } else {
+      await assertWorkspaceAccess(workspaceId, uid, true);
+    }
     const [created] = await db
       .insert(activityReports)
       .values({
@@ -1533,6 +1568,25 @@ export async function deleteActivityReport(workspaceId: string, uid: string, rep
   }
 }
 
+function sanitizeMembersList(raw: unknown, exclude?: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const excludeNorm = exclude ? exclude.trim().toLowerCase() : '';
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (excludeNorm && key === excludeNorm) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= 30) break;
+  }
+  return result;
+}
+
 export async function createAuditSession(
   workspaceId: string,
   uid: string,
@@ -1543,10 +1597,13 @@ export async function createAuditSession(
     setorId?: string;
     setorNome: string;
     responsavelEquipe: string;
+    integrantesNomes?: string[];
   },
 ) {
   try {
     await assertWorkspaceAccess(workspaceId, uid, true);
+    const cleanResp = input.responsavelEquipe.trim().slice(0, 120);
+    const integrantesNomes = sanitizeMembersList(input.integrantesNomes, cleanResp);
     const [created] = await db
       .insert(auditSessions)
       .values({
@@ -1557,7 +1614,8 @@ export async function createAuditSession(
         commissionNome: (input.commissionNome || '').slice(0, 160),
         setorId: (input.setorId || '').slice(0, 128),
         setorNome: input.setorNome.slice(0, 120),
-        responsavelEquipe: input.responsavelEquipe.trim().slice(0, 120),
+        responsavelEquipe: cleanResp,
+        integrantesNomes,
         shareToken: makeToken(24),
         status: 'ativa',
         createdBy: uid,
@@ -1592,6 +1650,53 @@ export async function toggleAuditSessionStatus(
   } catch (error) {
     if (error instanceof AppHttpError) throw error;
     console.error('toggleAuditSessionStatus failed:', error);
+    throw new AppHttpError(500, 'Erro ao atualizar sessão de auditoria.', { cause: error });
+  }
+}
+
+export async function updateAuditSession(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+  input: {
+    status?: string;
+    responsavelEquipe?: string;
+    integrantesNomes?: string[];
+  },
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, true);
+    const [existing] = await db
+      .select()
+      .from(auditSessions)
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .limit(1);
+    if (!existing) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+
+    const nextResp =
+      typeof input.responsavelEquipe === 'string' && input.responsavelEquipe.trim()
+        ? input.responsavelEquipe.trim().slice(0, 120)
+        : existing.responsavelEquipe;
+    const nextStatus =
+      input.status === 'ativa' || input.status === 'encerrada' ? input.status : existing.status;
+    const nextMembers = Array.isArray(input.integrantesNomes)
+      ? sanitizeMembersList(input.integrantesNomes, nextResp)
+      : existing.integrantesNomes;
+
+    const [updated] = await db
+      .update(auditSessions)
+      .set({
+        status: nextStatus,
+        responsavelEquipe: nextResp,
+        integrantesNomes: nextMembers,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .returning();
+    return updated;
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('updateAuditSession failed:', error);
     throw new AppHttpError(500, 'Erro ao atualizar sessão de auditoria.', { cause: error });
   }
 }
@@ -1695,6 +1800,11 @@ export async function upsertAuditCheck(
           conferidoUid: uid,
           observacao: (input.observacao || '').trim().slice(0, 400),
           checkedAt: new Date(),
+          validadoEtapa2: false,
+          validadoPor: '',
+          validadoUid: '',
+          validadoEm: null,
+          observacaoEtapa2: '',
         },
       })
       .returning();
@@ -1999,5 +2109,1219 @@ export async function seedDemoData(workspaceId: string, uid: string) {
     if (error instanceof AppHttpError) throw error;
     console.error('seedDemoData failed:', error);
     throw new AppHttpError(500, 'Erro ao carregar base inicial de exemplo.', { cause: error });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Untagged Assets ("Bens Sem Tombo") & Public Token-Validated Audit Access
+// ---------------------------------------------------------------------------
+
+const ALLOWED_ESTADOS = new Set(['ótimo', 'bom', 'regular', 'péssimo']);
+const ALLOWED_STATUS_BEM = new Set(['em uso', 'defeito', 'em manutenção', 'ocioso', 'leilão']);
+const ALLOWED_OUTCOMES = new Set([
+  'conferido',
+  'conferido_manual',
+  'divergencia',
+  'nao_localizado',
+  'pendente',
+]);
+
+function sanitizeEstado(raw?: string): string {
+  return raw && ALLOWED_ESTADOS.has(raw) ? raw : 'bom';
+}
+
+function sanitizeStatusBem(raw?: string): string {
+  return raw && ALLOWED_STATUS_BEM.has(raw) ? raw : 'em uso';
+}
+
+function sanitizeOutcome(raw?: string): string {
+  return raw && ALLOWED_OUTCOMES.has(raw) ? raw : 'conferido';
+}
+
+function tokensMatch(expected?: string | null, provided?: string | null): boolean {
+  if (!expected || !provided) return false;
+  const a = crypto.createHash('sha256').update(expected).digest();
+  const b = crypto.createHash('sha256').update(provided).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function verifySessionToken(
+  workspaceId: string,
+  sessionId: string,
+  token: string,
+  requireOpen = false,
+) {
+  await ensureSchemaInitialized();
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) {
+    throw new AppHttpError(403, 'Token de auditoria ausente.');
+  }
+  const [session] = await db
+    .select()
+    .from(auditSessions)
+    .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+    .limit(1);
+  if (!session || !tokensMatch(session.shareToken, cleanToken)) {
+    throw new AppHttpError(403, 'Link de auditoria inválido ou não autorizado.');
+  }
+  if (requireOpen && session.status === 'encerrada') {
+    throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+  }
+  return session;
+}
+
+async function appendSectorLocationIfMissing(
+  workspaceId: string,
+  sectorId: string | null | undefined,
+  sectorName: string | null | undefined,
+  cleanLocal: string,
+) {
+  if (!cleanLocal) return null;
+  const sectorRows = sectorId
+    ? await db
+        .select()
+        .from(sectors)
+        .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+        .limit(1)
+    : sectorName
+      ? await db
+          .select()
+          .from(sectors)
+          .where(and(eq(sectors.workspaceId, workspaceId), eq(sectors.nome, sectorName)))
+          .limit(1)
+      : [];
+
+  const matched = sectorRows[0];
+  if (!matched) return null;
+  const subs = Array.isArray(matched.subSetores) ? matched.subSetores : [];
+  const exists = subs.some((s) => s.trim().toLowerCase() === cleanLocal.toLowerCase());
+  if (exists) return matched;
+
+  const [updated] = await db
+    .update(sectors)
+    .set({
+      subSetores: [...subs, cleanLocal].slice(0, 200),
+      localizacaoPadrao: matched.localizacaoPadrao || cleanLocal,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(sectors.id, matched.id), eq(sectors.workspaceId, workspaceId)))
+    .returning();
+  return updated || null;
+}
+
+async function upsertAuditCheckInternal(params: {
+  workspaceId: string;
+  session: typeof auditSessions.$inferSelect;
+  actorUid: string;
+  assetId: string;
+  input: {
+    localizacaoEncontrada?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    resultado?: string;
+    conferidoPor?: string;
+    observacao?: string;
+  };
+}) {
+  const { workspaceId, session, actorUid, assetId, input } = params;
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.id, assetId), eq(assets.workspaceId, workspaceId)))
+    .limit(1);
+  if (!asset) throw new AppHttpError(404, 'Bem patrimonial não encontrado.');
+
+  const cleanResultado = sanitizeOutcome(input.resultado);
+  const cleanEstado = sanitizeEstado(input.estadoBem ?? asset.estadoBem);
+  const cleanStatusBem = sanitizeStatusBem(input.statusBem ?? asset.statusBem);
+  const cleanLocal = (input.localizacaoEncontrada ?? asset.localizacaoFisica ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 160);
+  const checkId = `${session.id}_${assetId}`;
+
+  const [savedCheck] = await db
+    .insert(auditChecks)
+    .values({
+      id: checkId,
+      workspaceId,
+      sessionId: session.id,
+      assetId,
+      tombo: asset.tombo.slice(0, 60),
+      descricao: asset.descricao.slice(0, 300),
+      setor: asset.setor.slice(0, 120),
+      localizacaoEncontrada: cleanLocal,
+      estadoBem: cleanEstado,
+      statusBem: cleanStatusBem,
+      resultado: cleanResultado,
+      conferidoPor: (input.conferidoPor || 'Auditor').trim().slice(0, 120),
+      conferidoUid: actorUid,
+      observacao: (input.observacao || '').trim().slice(0, 400),
+      checkedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [auditChecks.sessionId, auditChecks.assetId],
+      set: {
+        localizacaoEncontrada: cleanLocal,
+        estadoBem: cleanEstado,
+        statusBem: cleanStatusBem,
+        resultado: cleanResultado,
+        conferidoPor: (input.conferidoPor || 'Auditor').trim().slice(0, 120),
+        conferidoUid: actorUid,
+        observacao: (input.observacao || '').trim().slice(0, 400),
+        checkedAt: new Date(),
+        validadoEtapa2: false,
+        validadoPor: '',
+        validadoUid: '',
+        validadoEm: null,
+        observacaoEtapa2: '',
+      },
+    })
+    .returning();
+
+  let updatedAsset = asset;
+  if (
+    cleanResultado !== 'nao_localizado' &&
+    (cleanLocal !== (asset.localizacaoFisica || '') ||
+      cleanEstado !== asset.estadoBem ||
+      cleanStatusBem !== asset.statusBem)
+  ) {
+    const [u] = await db
+      .update(assets)
+      .set({
+        localizacaoFisica: cleanLocal,
+        estadoBem: cleanEstado,
+        statusBem: cleanStatusBem,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(assets.id, assetId), eq(assets.workspaceId, workspaceId)))
+      .returning();
+    if (u) updatedAsset = u;
+  }
+
+  let updatedSector: typeof sectors.$inferSelect | null = null;
+  if (cleanLocal && cleanResultado !== 'nao_localizado') {
+    updatedSector = await appendSectorLocationIfMissing(
+      workspaceId,
+      asset.setorId || session.setorId,
+      asset.setor,
+      cleanLocal,
+    );
+  }
+
+  await db
+    .update(auditSessions)
+    .set({ updatedAt: new Date() })
+    .where(eq(auditSessions.id, session.id));
+
+  return { check: savedCheck, updatedAsset, updatedSector };
+}
+
+async function createUntaggedAssetInternal(params: {
+  workspaceId: string;
+  session: typeof auditSessions.$inferSelect;
+  input: {
+    descricao: string;
+    localizacaoFisica?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    observacao?: string;
+    conferidoPor?: string;
+  };
+}) {
+  const { workspaceId, session, input } = params;
+  const descricao = (input.descricao || '').trim().replace(/\s+/g, ' ').slice(0, 300);
+  if (!descricao) {
+    throw new AppHttpError(400, 'Informe a descrição do bem sem tombo.');
+  }
+  const cleanLocal = (input.localizacaoFisica || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+  const [created] = await db
+    .insert(untaggedAssets)
+    .values({
+      id: makeId('snt'),
+      workspaceId,
+      sessionId: session.id,
+      setorId: session.setorId || '',
+      setorNome: session.setorNome.slice(0, 120),
+      descricao,
+      localizacaoFisica: cleanLocal,
+      estadoBem: sanitizeEstado(input.estadoBem),
+      statusBem: sanitizeStatusBem(input.statusBem),
+      observacao: (input.observacao || '').trim().slice(0, 400),
+      conferidoPor: (input.conferidoPor || 'Auditor').trim().slice(0, 120),
+      linkedAssetId: '',
+      linkedTombo: '',
+      status: 'pendente',
+    })
+    .returning();
+
+  const updatedSector = cleanLocal
+    ? await appendSectorLocationIfMissing(workspaceId, session.setorId, session.setorNome, cleanLocal)
+    : null;
+
+  await db
+    .update(auditSessions)
+    .set({ updatedAt: new Date() })
+    .where(eq(auditSessions.id, session.id));
+
+  return { item: created, updatedSector };
+}
+
+async function linkUntaggedAssetInternal(params: {
+  workspaceId: string;
+  session: typeof auditSessions.$inferSelect;
+  untaggedId: string;
+  assetId: string;
+  actorUid: string;
+  conferidoPor?: string;
+  observacao?: string;
+}) {
+  const { workspaceId, session, untaggedId, assetId, actorUid, conferidoPor, observacao } = params;
+
+  const [untagged] = await db
+    .select()
+    .from(untaggedAssets)
+    .where(
+      and(
+        eq(untaggedAssets.id, untaggedId),
+        eq(untaggedAssets.sessionId, session.id),
+        eq(untaggedAssets.workspaceId, workspaceId),
+      ),
+    )
+    .limit(1);
+  if (!untagged) {
+    throw new AppHttpError(404, 'Registro de bem sem tombo não encontrado.');
+  }
+  if (untagged.status === 'vinculado') {
+    throw new AppHttpError(400, 'Este bem sem tombo já foi vinculado a um tombo.');
+  }
+
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.id, assetId), eq(assets.workspaceId, workspaceId)))
+    .limit(1);
+  if (!asset) {
+    throw new AppHttpError(404, 'Bem tombado de destino não encontrado.');
+  }
+
+  const finalLocal = (untagged.localizacaoFisica || asset.localizacaoFisica || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 160);
+  const finalEstado = sanitizeEstado(untagged.estadoBem);
+  const finalStatusBem = sanitizeStatusBem(untagged.statusBem);
+  const finalObs = (
+    observacao ||
+    untagged.observacao ||
+    `Cruzado com bem sem tombo: ${untagged.descricao}`
+  )
+    .trim()
+    .slice(0, 400);
+  const finalAuditor = (conferidoPor || untagged.conferidoPor || 'Auditor').trim().slice(0, 120);
+  const checkId = `${session.id}_${asset.id}`;
+
+  const result = await db.transaction(async (tx) => {
+    const [updatedAsset] = await tx
+      .update(assets)
+      .set({
+        localizacaoFisica: finalLocal,
+        estadoBem: finalEstado,
+        statusBem: finalStatusBem,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(assets.id, asset.id), eq(assets.workspaceId, workspaceId)))
+      .returning();
+
+    const [savedCheck] = await tx
+      .insert(auditChecks)
+      .values({
+        id: checkId,
+        workspaceId,
+        sessionId: session.id,
+        assetId: asset.id,
+        tombo: asset.tombo.slice(0, 60),
+        descricao: asset.descricao.slice(0, 300),
+        setor: asset.setor.slice(0, 120),
+        localizacaoEncontrada: finalLocal,
+        estadoBem: finalEstado,
+        statusBem: finalStatusBem,
+        resultado: 'conferido_manual',
+        conferidoPor: finalAuditor,
+        conferidoUid: actorUid,
+        observacao: finalObs,
+        checkedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [auditChecks.sessionId, auditChecks.assetId],
+        set: {
+          localizacaoEncontrada: finalLocal,
+          estadoBem: finalEstado,
+          statusBem: finalStatusBem,
+          resultado: 'conferido_manual',
+          conferidoPor: finalAuditor,
+          conferidoUid: actorUid,
+          observacao: finalObs,
+          checkedAt: new Date(),
+          validadoEtapa2: false,
+          validadoPor: '',
+          validadoUid: '',
+          validadoEm: null,
+          observacaoEtapa2: '',
+        },
+      })
+      .returning();
+
+    const [updatedUntagged] = await tx
+      .update(untaggedAssets)
+      .set({
+        status: 'vinculado',
+        linkedAssetId: asset.id,
+        linkedTombo: asset.tombo,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(untaggedAssets.id, untagged.id),
+          eq(untaggedAssets.sessionId, session.id),
+          eq(untaggedAssets.workspaceId, workspaceId),
+        ),
+      )
+      .returning();
+
+    await tx
+      .update(auditSessions)
+      .set({ updatedAt: new Date() })
+      .where(eq(auditSessions.id, session.id));
+
+    return { item: updatedUntagged, check: savedCheck, updatedAsset };
+  });
+
+  const updatedSector = finalLocal
+    ? await appendSectorLocationIfMissing(
+        workspaceId,
+        asset.setorId || session.setorId,
+        asset.setor,
+        finalLocal,
+      )
+    : null;
+
+  return { ...result, updatedSector };
+}
+
+export async function getUntaggedAssetsForSession(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    return await db
+      .select()
+      .from(untaggedAssets)
+      .where(
+        and(
+          eq(untaggedAssets.workspaceId, workspaceId),
+          eq(untaggedAssets.sessionId, sessionId),
+        ),
+      )
+      .orderBy(desc(untaggedAssets.createdAt));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getUntaggedAssetsForSession failed:', error);
+    throw new AppHttpError(500, 'Erro ao carregar bens sem tombo.', { cause: error });
+  }
+}
+
+export async function createUntaggedAsset(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+  input: {
+    descricao: string;
+    localizacaoFisica?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    observacao?: string;
+    conferidoPor?: string;
+  },
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const [session] = await db
+      .select()
+      .from(auditSessions)
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .limit(1);
+    if (!session) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+    if (session.status === 'encerrada') {
+      throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+    }
+    return await createUntaggedAssetInternal({ workspaceId, session, input });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('createUntaggedAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao cadastrar bem sem tombo.', { cause: error });
+  }
+}
+
+export async function linkUntaggedAssetToAsset(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+  untaggedId: string,
+  input: { assetId: string; conferidoPor?: string; observacao?: string },
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const [session] = await db
+      .select()
+      .from(auditSessions)
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .limit(1);
+    if (!session) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+    if (session.status === 'encerrada') {
+      throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+    }
+    return await linkUntaggedAssetInternal({
+      workspaceId,
+      session,
+      untaggedId,
+      assetId: input.assetId,
+      actorUid: uid,
+      conferidoPor: input.conferidoPor,
+      observacao: input.observacao,
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('linkUntaggedAssetToAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao vincular bem sem tombo ao patrimônio.', { cause: error });
+  }
+}
+
+export async function deleteUntaggedAsset(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+  untaggedId: string,
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const [session] = await db
+      .select()
+      .from(auditSessions)
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .limit(1);
+    if (!session) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+    if (session.status === 'encerrada') {
+      throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+    }
+    await db
+      .delete(untaggedAssets)
+      .where(
+        and(
+          eq(untaggedAssets.id, untaggedId),
+          eq(untaggedAssets.sessionId, sessionId),
+          eq(untaggedAssets.workspaceId, workspaceId),
+        ),
+      );
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('deleteUntaggedAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao remover bem sem tombo.', { cause: error });
+  }
+}
+
+export async function getPublicAuditBootstrap(params: {
+  workspaceId: string;
+  auditId?: string | null;
+  sectorId?: string | null;
+  token: string;
+}) {
+  try {
+    await ensureSchemaInitialized();
+    const { workspaceId, auditId, sectorId, token } = params;
+    if (!workspaceId || !token) {
+      throw new AppHttpError(400, 'Parâmetros de link inválidos.');
+    }
+
+    const [ws] = await db
+      .select({ id: workspaces.id, name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    if (!ws) {
+      throw new AppHttpError(404, 'Base patrimonial não encontrada.');
+    }
+
+    if (auditId) {
+      const session = await verifySessionToken(workspaceId, auditId, token, false);
+      const isAllSectors =
+        !session.setorNome || session.setorNome.trim().toLowerCase() === 'todos os setores';
+
+      const [sectorRows, commRows, srvRows, assetRows, checkRows, untaggedRows] = await Promise.all([
+        db.select().from(sectors).where(eq(sectors.workspaceId, workspaceId)).orderBy(asc(sectors.nome)),
+        db
+          .select({
+            id: commissions.id,
+            ano: commissions.ano,
+            nome: commissions.nome,
+            portaria: commissions.portaria,
+            presidenteNome: commissions.presidenteNome,
+            membrosNomes: commissions.membrosNomes,
+            status: commissions.status,
+            createdBy: commissions.createdBy,
+          })
+          .from(commissions)
+          .where(eq(commissions.workspaceId, workspaceId))
+          .orderBy(desc(commissions.createdAt)),
+        db
+          .select({
+            id: servidores.id,
+            matricula: servidores.matricula,
+            nome: servidores.nome,
+            qra: servidores.qra,
+            unidade: servidores.unidade,
+            createdBy: servidores.createdBy,
+          })
+          .from(servidores)
+          .where(eq(servidores.workspaceId, workspaceId))
+          .orderBy(asc(servidores.nome)),
+        isAllSectors
+          ? db
+              .select()
+              .from(assets)
+              .where(eq(assets.workspaceId, workspaceId))
+              .orderBy(asc(assets.tombo))
+          : db
+              .select()
+              .from(assets)
+              .where(
+                and(
+                  eq(assets.workspaceId, workspaceId),
+                  session.setorId
+                    ? or(eq(assets.setorId, session.setorId), ilike(assets.setor, session.setorNome))
+                    : ilike(assets.setor, session.setorNome),
+                ),
+              )
+              .orderBy(asc(assets.tombo)),
+        db
+          .select()
+          .from(auditChecks)
+          .where(
+            and(eq(auditChecks.workspaceId, workspaceId), eq(auditChecks.sessionId, session.id)),
+          )
+          .orderBy(desc(auditChecks.checkedAt)),
+        db
+          .select()
+          .from(untaggedAssets)
+          .where(
+            and(
+              eq(untaggedAssets.workspaceId, workspaceId),
+              eq(untaggedAssets.sessionId, session.id),
+            ),
+          )
+          .orderBy(desc(untaggedAssets.createdAt)),
+      ]);
+
+      const matchedSector =
+        sectorRows.find((s) => session.setorId && s.id === session.setorId) ||
+        sectorRows.find((s) => s.nome.toLowerCase() === session.setorNome.toLowerCase()) ||
+        null;
+
+      return {
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        mode: 'audit' as const,
+        session: {
+          ...session,
+          shareToken: '',
+        },
+        sector: matchedSector ? { ...matchedSector, qrToken: '' } : null,
+        sectors: sectorRows.map((s) => ({ ...s, qrToken: '' })),
+        commissions: commRows,
+        servidores: srvRows,
+        assets: assetRows,
+        checks: checkRows,
+        untaggedAssets: untaggedRows,
+      };
+    }
+
+    if (sectorId) {
+      const [sec] = await db
+        .select()
+        .from(sectors)
+        .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+        .limit(1);
+      if (!sec || !tokensMatch(sec.qrToken, token.trim())) {
+        throw new AppHttpError(403, 'QR Code de setor inválido ou não autorizado.');
+      }
+
+      const assetRows = await db
+        .select()
+        .from(assets)
+        .where(
+          and(
+            eq(assets.workspaceId, workspaceId),
+            or(eq(assets.setorId, sec.id), ilike(assets.setor, sec.nome)),
+          ),
+        )
+        .orderBy(asc(assets.tombo));
+
+      const safeSector = { ...sec, qrToken: '' };
+      return {
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        mode: 'sector' as const,
+        session: null,
+        sector: safeSector,
+        sectors: [safeSector],
+        commissions: [],
+        servidores: [],
+        assets: assetRows,
+        checks: [],
+        untaggedAssets: [],
+      };
+    }
+
+    throw new AppHttpError(400, 'Informe o identificador da auditoria ou do setor.');
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getPublicAuditBootstrap failed:', error);
+    throw new AppHttpError(500, 'Erro ao carregar auditoria pelo link.', { cause: error });
+  }
+}
+
+export async function publicGetAuditChecks(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+}) {
+  try {
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, false);
+    return await db
+      .select()
+      .from(auditChecks)
+      .where(
+        and(
+          eq(auditChecks.workspaceId, params.workspaceId),
+          eq(auditChecks.sessionId, params.sessionId),
+        ),
+      )
+      .orderBy(desc(auditChecks.checkedAt));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicGetAuditChecks failed:', error);
+    throw new AppHttpError(500, 'Erro ao atualizar conferências.', { cause: error });
+  }
+}
+
+export async function publicGetUntaggedAssets(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+}) {
+  try {
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, false);
+    return await db
+      .select()
+      .from(untaggedAssets)
+      .where(
+        and(
+          eq(untaggedAssets.workspaceId, params.workspaceId),
+          eq(untaggedAssets.sessionId, params.sessionId),
+        ),
+      )
+      .orderBy(desc(untaggedAssets.createdAt));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicGetUntaggedAssets failed:', error);
+    throw new AppHttpError(500, 'Erro ao atualizar bens sem tombo.', { cause: error });
+  }
+}
+
+export async function publicUpsertAuditCheck(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  assetId: string;
+  input: {
+    localizacaoEncontrada?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    resultado?: string;
+    conferidoPor?: string;
+    observacao?: string;
+  };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      true,
+    );
+    const res = await upsertAuditCheckInternal({
+      workspaceId: params.workspaceId,
+      session,
+      actorUid: 'link-publico',
+      assetId: params.assetId,
+      input: params.input,
+    });
+    return {
+      ...res,
+      updatedSector: res.updatedSector ? { ...res.updatedSector, qrToken: '' } : null,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicUpsertAuditCheck failed:', error);
+    throw new AppHttpError(500, 'Erro ao salvar conferência.', { cause: error });
+  }
+}
+
+function normalizePersonKey(raw?: string | null): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+async function validateAuditCheckStage2Internal(params: {
+  workspaceId: string;
+  session: typeof auditSessions.$inferSelect;
+  actorUid: string;
+  assetId: string;
+  input: {
+    validado: boolean;
+    validadoPor?: string;
+    observacaoEtapa2?: string;
+    localizacaoEncontrada?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    resultado?: string;
+  };
+}) {
+  const { workspaceId, session, actorUid, assetId, input } = params;
+  const [existing] = await db
+    .select()
+    .from(auditChecks)
+    .where(
+      and(
+        eq(auditChecks.workspaceId, workspaceId),
+        eq(auditChecks.sessionId, session.id),
+        eq(auditChecks.assetId, assetId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing || existing.resultado === 'pendente') {
+    throw new AppHttpError(
+      400,
+      'Este bem ainda não foi conferido na 1ª etapa e não pode ser validado na 2ª etapa.',
+    );
+  }
+
+  if (!input.validado) {
+    const [unvalidated] = await db
+      .update(auditChecks)
+      .set({
+        validadoEtapa2: false,
+        validadoPor: '',
+        validadoUid: '',
+        validadoEm: null,
+        observacaoEtapa2: '',
+      })
+      .where(and(eq(auditChecks.id, existing.id), eq(auditChecks.workspaceId, workspaceId)))
+      .returning();
+    await db
+      .update(auditSessions)
+      .set({ updatedAt: new Date() })
+      .where(eq(auditSessions.id, session.id));
+    return { check: unvalidated, updatedAsset: null, updatedSector: null };
+  }
+
+  const validatorName = (input.validadoPor || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!validatorName) {
+    throw new AppHttpError(400, 'Informe o servidor responsável pela validação (2ª etapa).');
+  }
+
+  const stage1Key = normalizePersonKey(existing.conferidoPor);
+  const stage2Key = normalizePersonKey(validatorName);
+  if (!stage2Key || stage1Key === stage2Key) {
+    throw new AppHttpError(
+      400,
+      'A 2ª etapa deve ser executada obrigatoriamente por um servidor diferente de quem realizou a 1ª etapa.',
+    );
+  }
+
+  const nextResultado = input.resultado ? sanitizeOutcome(input.resultado) : existing.resultado;
+  const nextEstado = input.estadoBem ? sanitizeEstado(input.estadoBem) : existing.estadoBem;
+  const nextStatusBem = input.statusBem ? sanitizeStatusBem(input.statusBem) : existing.statusBem;
+  const nextLocal =
+    input.localizacaoEncontrada !== undefined
+      ? input.localizacaoEncontrada.trim().replace(/\s+/g, ' ').slice(0, 160)
+      : existing.localizacaoEncontrada || '';
+
+  const [savedCheck] = await db
+    .update(auditChecks)
+    .set({
+      localizacaoEncontrada: nextLocal,
+      estadoBem: nextEstado,
+      statusBem: nextStatusBem,
+      resultado: nextResultado,
+      validadoEtapa2: true,
+      validadoPor: validatorName,
+      validadoUid: actorUid,
+      validadoEm: new Date(),
+      observacaoEtapa2: (input.observacaoEtapa2 || '').trim().slice(0, 400),
+    })
+    .where(and(eq(auditChecks.id, existing.id), eq(auditChecks.workspaceId, workspaceId)))
+    .returning();
+
+  let updatedAsset: typeof assets.$inferSelect | null = null;
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.id, assetId), eq(assets.workspaceId, workspaceId)))
+    .limit(1);
+  if (
+    asset &&
+    nextResultado !== 'nao_localizado' &&
+    (nextLocal !== (asset.localizacaoFisica || '') ||
+      nextEstado !== asset.estadoBem ||
+      nextStatusBem !== asset.statusBem)
+  ) {
+    const [u] = await db
+      .update(assets)
+      .set({
+        localizacaoFisica: nextLocal,
+        estadoBem: nextEstado,
+        statusBem: nextStatusBem,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(assets.id, assetId), eq(assets.workspaceId, workspaceId)))
+      .returning();
+    if (u) updatedAsset = u;
+  }
+
+  let updatedSector: typeof sectors.$inferSelect | null = null;
+  if (asset && nextLocal && nextResultado !== 'nao_localizado') {
+    updatedSector = await appendSectorLocationIfMissing(
+      workspaceId,
+      asset.setorId || session.setorId,
+      asset.setor,
+      nextLocal,
+    );
+  }
+
+  await db
+    .update(auditSessions)
+    .set({ updatedAt: new Date() })
+    .where(eq(auditSessions.id, session.id));
+
+  return { check: savedCheck, updatedAsset, updatedSector };
+}
+
+export async function validateAuditCheckStage2(
+  workspaceId: string,
+  uid: string,
+  sessionId: string,
+  assetId: string,
+  input: {
+    validado: boolean;
+    validadoPor?: string;
+    observacaoEtapa2?: string;
+    localizacaoEncontrada?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    resultado?: string;
+  },
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, false);
+    const [session] = await db
+      .select()
+      .from(auditSessions)
+      .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
+      .limit(1);
+    if (!session) throw new AppHttpError(404, 'Sessão de auditoria não encontrada.');
+    if (session.status === 'encerrada') {
+      throw new AppHttpError(400, 'Esta sessão de auditoria já foi encerrada.');
+    }
+    return await validateAuditCheckStage2Internal({
+      workspaceId,
+      session,
+      actorUid: uid,
+      assetId,
+      input,
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('validateAuditCheckStage2 failed:', error);
+    throw new AppHttpError(500, 'Erro ao validar item na 2ª etapa.', { cause: error });
+  }
+}
+
+export async function publicValidateAuditCheckStage2(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  assetId: string;
+  input: {
+    validado: boolean;
+    validadoPor?: string;
+    observacaoEtapa2?: string;
+    localizacaoEncontrada?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    resultado?: string;
+  };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      true,
+    );
+    const res = await validateAuditCheckStage2Internal({
+      workspaceId: params.workspaceId,
+      session,
+      actorUid: 'link-publico',
+      assetId: params.assetId,
+      input: params.input,
+    });
+    return {
+      ...res,
+      updatedSector: res.updatedSector ? { ...res.updatedSector, qrToken: '' } : null,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicValidateAuditCheckStage2 failed:', error);
+    throw new AppHttpError(500, 'Erro ao validar item na 2ª etapa.', { cause: error });
+  }
+}
+
+export async function publicDeleteAuditCheck(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  assetId: string;
+}) {
+  try {
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, true);
+    await db
+      .delete(auditChecks)
+      .where(
+        and(
+          eq(auditChecks.workspaceId, params.workspaceId),
+          eq(auditChecks.sessionId, params.sessionId),
+          eq(auditChecks.assetId, params.assetId),
+        ),
+      );
+    await db
+      .update(auditSessions)
+      .set({ updatedAt: new Date() })
+      .where(eq(auditSessions.id, params.sessionId));
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicDeleteAuditCheck failed:', error);
+    throw new AppHttpError(500, 'Erro ao desmarcar item.', { cause: error });
+  }
+}
+
+export async function publicAddSectorLocation(params: {
+  workspaceId: string;
+  sessionId?: string;
+  sectorId: string;
+  token: string;
+  nome: string;
+}) {
+  try {
+    await ensureSchemaInitialized();
+    const cleanToken = (params.token || '').trim();
+    if (!cleanToken) throw new AppHttpError(403, 'Token ausente.');
+
+    if (params.sessionId) {
+      await verifySessionToken(params.workspaceId, params.sessionId, cleanToken, true);
+    } else {
+      const [sec] = await db
+        .select()
+        .from(sectors)
+        .where(and(eq(sectors.id, params.sectorId), eq(sectors.workspaceId, params.workspaceId)))
+        .limit(1);
+      if (!sec || !tokensMatch(sec.qrToken, cleanToken)) {
+        throw new AppHttpError(403, 'Token de setor inválido.');
+      }
+    }
+
+    const cleanLocation = (params.nome || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    if (!cleanLocation) throw new AppHttpError(400, 'Informe o nome do local.');
+    const updated = await appendSectorLocationIfMissing(
+      params.workspaceId,
+      params.sectorId,
+      null,
+      cleanLocation,
+    );
+    if (!updated) throw new AppHttpError(404, 'Setor não encontrado.');
+    return { ...updated, qrToken: '' };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicAddSectorLocation failed:', error);
+    throw new AppHttpError(500, 'Erro ao salvar local do setor.', { cause: error });
+  }
+}
+
+export async function publicCreateUntaggedAsset(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  input: {
+    descricao: string;
+    localizacaoFisica?: string;
+    estadoBem?: string;
+    statusBem?: string;
+    observacao?: string;
+    conferidoPor?: string;
+  };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      true,
+    );
+    const res = await createUntaggedAssetInternal({
+      workspaceId: params.workspaceId,
+      session,
+      input: params.input,
+    });
+    return {
+      item: res.item,
+      updatedSector: res.updatedSector ? { ...res.updatedSector, qrToken: '' } : null,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicCreateUntaggedAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao cadastrar bem sem tombo.', { cause: error });
+  }
+}
+
+export async function publicLinkUntaggedAsset(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  untaggedId: string;
+  input: { assetId: string; conferidoPor?: string; observacao?: string };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      true,
+    );
+    const res = await linkUntaggedAssetInternal({
+      workspaceId: params.workspaceId,
+      session,
+      untaggedId: params.untaggedId,
+      assetId: params.input.assetId,
+      actorUid: 'link-publico',
+      conferidoPor: params.input.conferidoPor,
+      observacao: params.input.observacao,
+    });
+    return {
+      ...res,
+      updatedSector: res.updatedSector ? { ...res.updatedSector, qrToken: '' } : null,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicLinkUntaggedAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao vincular bem sem tombo.', { cause: error });
+  }
+}
+
+export async function publicDeleteUntaggedAsset(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  untaggedId: string;
+}) {
+  try {
+    await verifySessionToken(params.workspaceId, params.sessionId, params.token, true);
+    await db
+      .delete(untaggedAssets)
+      .where(
+        and(
+          eq(untaggedAssets.id, params.untaggedId),
+          eq(untaggedAssets.sessionId, params.sessionId),
+          eq(untaggedAssets.workspaceId, params.workspaceId),
+        ),
+      );
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicDeleteUntaggedAsset failed:', error);
+    throw new AppHttpError(500, 'Erro ao remover bem sem tombo.', { cause: error });
+  }
+}
+
+export async function publicCreateActivityReport(params: {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  input: {
+    commissionId: string;
+    commissionNome: string;
+    dataRelatorio: string;
+    setorNome: string;
+    responsavelNome: string;
+    atividadeExecutada: string;
+    bensConferidos: number;
+    bensConferidosManual?: number;
+    bensNaoLocalizados?: number;
+    pendencias?: string;
+    parecer: string;
+  };
+}) {
+  try {
+    const session = await verifySessionToken(
+      params.workspaceId,
+      params.sessionId,
+      params.token,
+      false,
+    );
+    const { input } = params;
+    const parecer = (input.parecer || '').trim().slice(0, 1000);
+    if (!parecer) {
+      throw new AppHttpError(400, 'Preencha o parecer conclusivo do relatório.');
+    }
+    const [created] = await db
+      .insert(activityReports)
+      .values({
+        id: makeId('rep'),
+        workspaceId: params.workspaceId,
+        commissionId: (input.commissionId || session.commissionId || '').slice(0, 128),
+        commissionNome: (input.commissionNome || session.commissionNome || 'Comissão').slice(0, 160),
+        dataRelatorio: (input.dataRelatorio || new Date().toISOString().slice(0, 10)).slice(0, 20),
+        setorNome: (input.setorNome || session.setorNome || 'Setor Auditado').trim().slice(0, 120),
+        responsavelNome: normalizeServidorNome(input.responsavelNome || 'Relator').slice(0, 120),
+        atividadeExecutada: (input.atividadeExecutada || 'Conferência in loco').trim().slice(0, 500),
+        bensConferidos: Math.max(0, Number(input.bensConferidos) || 0),
+        bensConferidosManual: Math.max(0, Number(input.bensConferidosManual) || 0),
+        bensNaoLocalizados: Math.max(0, Number(input.bensNaoLocalizados) || 0),
+        auditSessionId: session.id,
+        pendencias: (input.pendencias || '').trim().slice(0, 1000),
+        parecer,
+        createdBy: 'link-publico',
+      })
+      .returning();
+    return created;
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicCreateActivityReport failed:', error);
+    throw new AppHttpError(500, 'Erro ao enviar relatório de atividades.', { cause: error });
   }
 }

@@ -126,6 +126,8 @@ export interface CommissionSchedule {
   titulo: string;
   setorNome?: string;
   responsavelNome: string;
+  dataInicio?: string;
+  dataFim?: string;
   dataPrevista: string;
   dataConclusao?: string;
   status: ScheduleStatus;
@@ -161,6 +163,7 @@ export interface AuditSession {
   setorId?: string;
   setorNome: string;
   responsavelEquipe: string;
+  integrantesNomes?: string[];
   shareToken: string;
   status: AuditSessionStatus;
   createdBy: string;
@@ -182,6 +185,32 @@ export interface AuditCheck {
   conferidoUid: string;
   observacao?: string;
   checkedAt?: DateValue;
+  validadoEtapa2?: boolean;
+  validadoPor?: string;
+  validadoUid?: string;
+  validadoEm?: DateValue;
+  observacaoEtapa2?: string;
+}
+
+export type UntaggedAssetStatus = 'pendente' | 'vinculado';
+
+export interface UntaggedAsset {
+  id: string;
+  workspaceId?: string;
+  sessionId: string;
+  setorId?: string;
+  setorNome: string;
+  descricao: string;
+  localizacaoFisica?: string;
+  estadoBem: EstadoBem;
+  statusBem: StatusBem;
+  observacao?: string;
+  conferidoPor: string;
+  linkedAssetId?: string;
+  linkedTombo?: string;
+  status: UntaggedAssetStatus;
+  createdAt?: DateValue;
+  updatedAt?: DateValue;
 }
 
 export interface AuditLogEntry {

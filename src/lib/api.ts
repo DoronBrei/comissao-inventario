@@ -10,6 +10,7 @@ import {
   CommissionSchedule,
   Sector,
   Servidor,
+  UntaggedAsset,
   WorkspaceRole,
 } from '../types';
 import { authFetch } from './firebase';
@@ -59,6 +60,20 @@ export interface BootstrapResponse {
   assetLocationBuckets: AssetLocationBucket[];
   assetClassificationBuckets: AssetClassificationBucket[];
   checksBySession: Record<string, AuditCheck[]>;
+}
+
+export interface PublicAuditBootstrapResponse {
+  workspaceId: string;
+  workspaceName: string;
+  mode: 'audit' | 'sector';
+  session: AuditSession | null;
+  sector: Sector | null;
+  sectors: Sector[];
+  commissions: Commission[];
+  servidores: Servidor[];
+  assets: Asset[];
+  checks: AuditCheck[];
+  untaggedAssets: UntaggedAsset[];
 }
 
 export const api = {
@@ -370,6 +385,21 @@ export const api = {
     return parseJson(res);
   },
 
+  async updateAuditSession(
+    workspaceId: string,
+    sessionId: string,
+    payload: { status?: string; responsavelEquipe?: string; integrantesNomes?: string[] },
+  ): Promise<AuditSession> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
   async getAuditChecks(workspaceId: string, sessionId: string): Promise<AuditCheck[]> {
     const res = await authFetch(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/checks`,
@@ -409,6 +439,30 @@ export const api = {
     return parseJson(res);
   },
 
+  async validateAuditCheckStage2(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+    payload: {
+      validado: boolean;
+      validadoPor?: string;
+      observacaoEtapa2?: string;
+      localizacaoEncontrada?: string;
+      estadoBem?: string;
+      statusBem?: string;
+      resultado?: string;
+    },
+  ): Promise<{ check: AuditCheck; updatedAsset: Asset | null; updatedSector?: Sector | null }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}/validate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
   async deleteAuditCheck(
     workspaceId: string,
     sessionId: string,
@@ -421,5 +475,273 @@ export const api = {
       },
     );
     await parseJson(res);
+  },
+
+  async getUntaggedAssets(workspaceId: string, sessionId: string): Promise<UntaggedAsset[]> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/untagged-assets`,
+    );
+    const data = await parseJson<{ items: UntaggedAsset[] }>(res);
+    return data.items;
+  },
+
+  async createUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ item: UntaggedAsset; updatedSector?: Sector | null }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/untagged-assets`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async linkUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    untaggedId: string,
+    payload: { assetId: string; conferidoPor?: string; observacao?: string },
+  ): Promise<{
+    item: UntaggedAsset;
+    check: AuditCheck;
+    updatedAsset: Asset;
+    updatedSector?: Sector | null;
+  }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/untagged-assets/${encodeURIComponent(untaggedId)}/link`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async deleteUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    untaggedId: string,
+  ): Promise<void> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/audit-sessions/${encodeURIComponent(sessionId)}/untagged-assets/${encodeURIComponent(untaggedId)}`,
+      { method: 'DELETE' },
+    );
+    await parseJson(res);
+  },
+
+  // Public token-validated endpoints (incognito / unauthenticated link access)
+  async getPublicAuditBootstrap(params: {
+    workspaceId: string;
+    auditId?: string | null;
+    sectorId?: string | null;
+    token: string;
+  }): Promise<PublicAuditBootstrapResponse> {
+    const sp = new URLSearchParams();
+    sp.set('w', params.workspaceId);
+    if (params.auditId) sp.set('audit', params.auditId);
+    if (params.sectorId) sp.set('setor', params.sectorId);
+    const res = await fetch(`/api/public/audit?${sp.toString()}`, {
+      headers: { 'x-audit-token': params.token },
+    });
+    return parseJson(res);
+  },
+
+  async publicGetAuditChecks(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+  ): Promise<AuditCheck[]> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/checks`,
+      { headers: { 'x-audit-token': token } },
+    );
+    const data = await parseJson<{ checks: AuditCheck[] }>(res);
+    return data.checks;
+  },
+
+  async publicUpsertAuditCheck(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+    token: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ check: AuditCheck; updatedAsset: Asset; updatedSector?: Sector | null }> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicValidateAuditCheckStage2(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+    token: string,
+    payload: {
+      validado: boolean;
+      validadoPor?: string;
+      observacaoEtapa2?: string;
+      localizacaoEncontrada?: string;
+      estadoBem?: string;
+      statusBem?: string;
+      resultado?: string;
+    },
+  ): Promise<{ check: AuditCheck; updatedAsset: Asset | null; updatedSector?: Sector | null }> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}/validate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicDeleteAuditCheck(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string,
+    token: string,
+  ): Promise<void> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/checks/${encodeURIComponent(assetId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-audit-token': token },
+      },
+    );
+    await parseJson(res);
+  },
+
+  async publicAddSectorLocation(
+    workspaceId: string,
+    sectorId: string,
+    token: string,
+    nome: string,
+    sessionId?: string,
+  ): Promise<Sector> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sectors/${encodeURIComponent(sectorId)}/locations`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify({ nome, sessionId }),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicGetUntaggedAssets(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+  ): Promise<UntaggedAsset[]> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/untagged-assets`,
+      { headers: { 'x-audit-token': token } },
+    );
+    const data = await parseJson<{ items: UntaggedAsset[] }>(res);
+    return data.items;
+  },
+
+  async publicCreateUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ item: UntaggedAsset; updatedSector?: Sector | null }> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/untagged-assets`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicLinkUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    untaggedId: string,
+    token: string,
+    payload: { assetId: string; conferidoPor?: string; observacao?: string },
+  ): Promise<{
+    item: UntaggedAsset;
+    check: AuditCheck;
+    updatedAsset: Asset;
+    updatedSector?: Sector | null;
+  }> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/untagged-assets/${encodeURIComponent(untaggedId)}/link`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
+  },
+
+  async publicDeleteUntaggedAsset(
+    workspaceId: string,
+    sessionId: string,
+    untaggedId: string,
+    token: string,
+  ): Promise<void> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/untagged-assets/${encodeURIComponent(untaggedId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-audit-token': token },
+      },
+    );
+    await parseJson(res);
+  },
+
+  async publicCreateReport(
+    workspaceId: string,
+    sessionId: string,
+    token: string,
+    payload: Record<string, unknown>,
+  ): Promise<ActivityReport> {
+    const res = await fetch(
+      `/api/public/audit/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/reports`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': token,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return parseJson(res);
   },
 };

@@ -10,6 +10,7 @@ import {
   AuditCheck,
   AuditSession,
   Commission,
+  CommissionSchedule,
   ESTADOS_BEM,
   formatDateBR,
   Sector,
@@ -17,9 +18,10 @@ import {
   toDateObj,
   toMillis,
 } from '../types';
+import { CommissionActivityReportView } from './CommissionActivityReportView';
 import { SortableTh, useTableSort } from './SortableTh';
 
-export type ReportMode = 'consolidado' | 'por_local';
+export type ReportMode = 'consolidado' | 'por_local' | 'comissao_atividades';
 
 interface ReportsViewProps {
   reportMode: ReportMode;
@@ -33,9 +35,12 @@ interface ReportsViewProps {
   activityReports: ActivityReport[];
   auditSessions: AuditSession[];
   checksBySession: Record<string, AuditCheck[]>;
+  schedules?: CommissionSchedule[];
   checksLoading?: boolean;
   onRefreshChecks?: () => Promise<void>;
 }
+
+type LocationAuditStatus = 'auditado' | 'em_andamento' | 'nao_auditado';
 
 interface LocationReportRow {
   id: string;
@@ -46,11 +51,32 @@ interface LocationReportRow {
   localizados: number;
   naoLocalizados: number;
   pendentes: number;
+  status: LocationAuditStatus;
   inventariado: boolean;
   ultimoInventario: string;
 }
 
-export const ReportsView: React.FC<ReportsViewProps> = ({
+export const ReportsView: React.FC<ReportsViewProps> = (props) => {
+  if (props.reportMode === 'comissao_atividades') {
+    return (
+      <CommissionActivityReportView
+        workspaceName={props.workspaceName}
+        commissions={props.commissions}
+        sectors={props.sectors}
+        assetLocationBuckets={props.assetLocationBuckets}
+        activityReports={props.activityReports}
+        auditSessions={props.auditSessions}
+        checksBySession={props.checksBySession}
+        schedules={props.schedules || []}
+        checksLoading={props.checksLoading}
+        onRefreshChecks={props.onRefreshChecks}
+      />
+    );
+  }
+  return <StandardReportsView {...props} />;
+};
+
+const StandardReportsView: React.FC<ReportsViewProps> = ({
   reportMode,
   workspaceId,
   workspaceName,
@@ -139,6 +165,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const latestSession = matchingSessions[0];
 
       let localizados = 0;
+      let finalizados = 0;
+      let divergencias = 0;
       let naoLocalizados = 0;
       if (latestSession && checksBySession[latestSession.id]) {
         const checksForSector = checksBySession[latestSession.id].filter(
@@ -148,14 +176,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             latestSession.setorNome.toLowerCase() === sectorNameLower,
         );
         checksForSector.forEach((chk) => {
-          if (
-            chk.resultado === 'conferido' ||
-            chk.resultado === 'conferido_manual' ||
-            chk.resultado === 'divergencia'
-          ) {
+          if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
             localizados += 1;
+            finalizados += 1;
+          } else if (chk.resultado === 'divergencia') {
+            localizados += 1;
+            divergencias += 1;
           } else if (chk.resultado === 'nao_localizado') {
             naoLocalizados += 1;
+            finalizados += 1;
           }
         });
       }
@@ -165,8 +194,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         .sort((a, b) => b.dataRelatorio.localeCompare(a.dataRelatorio));
 
       const hasClosedSession = matchingSessions.some((s) => s.status === 'encerrada');
-      const inventariado =
-        localizados + naoLocalizados > 0 || hasClosedSession || matchingReports.length > 0;
+      const hasAnyActivity =
+        matchingSessions.length > 0 ||
+        matchingReports.length > 0 ||
+        finalizados + divergencias > 0;
+      const pendentes = Math.max(0, totalBens - finalizados);
+
+      let status: LocationAuditStatus = 'nao_auditado';
+      if (totalBens > 0) {
+        if (pendentes === 0) {
+          status = 'auditado';
+        } else if (hasAnyActivity) {
+          status = 'em_andamento';
+        }
+      } else if (hasClosedSession || matchingReports.length > 0) {
+        status = 'auditado';
+      } else if (hasAnyActivity) {
+        status = 'em_andamento';
+      }
+      const inventariado = status === 'auditado';
 
       let ultimoInventario = '—';
       const sessionDate =
@@ -182,8 +228,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         ultimoInventario = sessionYear || reportYear;
       }
 
-      const pendentes = Math.max(0, totalBens - localizados - naoLocalizados);
-
       return {
         id: sector.id,
         codigo: sector.codigo,
@@ -193,6 +237,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         localizados,
         naoLocalizados,
         pendentes,
+        status,
         inventariado,
         ultimoInventario,
       };
@@ -568,10 +613,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <span className="text-slate-500">Situação do Local: </span>
               <span
                 className={`font-bold ${
-                  activeLocationRow?.inventariado ? 'text-[#006E3A]' : 'text-amber-700'
+                  activeLocationRow?.status === 'auditado'
+                    ? 'text-[#006E3A]'
+                    : activeLocationRow?.status === 'em_andamento'
+                      ? 'text-amber-700'
+                      : 'text-slate-600'
                 }`}
               >
-                {activeLocationRow?.inventariado ? 'Inventariado' : 'Pendente'}
+                {activeLocationRow?.status === 'auditado'
+                  ? 'Auditado'
+                  : activeLocationRow?.status === 'em_andamento'
+                    ? 'Em andamento'
+                    : 'Não auditado'}
               </span>
             </div>
             <div>
@@ -833,8 +886,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         {row.pendentes}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap font-semibold">
-                        <span className={row.inventariado ? 'text-[#006E3A]' : 'text-amber-700'}>
-                          {row.inventariado ? 'Inventariado' : 'Pendente'}
+                        <span
+                          className={
+                            row.status === 'auditado'
+                              ? 'text-[#006E3A]'
+                              : row.status === 'em_andamento'
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                          }
+                        >
+                          {row.status === 'auditado'
+                            ? 'Auditado'
+                            : row.status === 'em_andamento'
+                              ? 'Em andamento'
+                              : 'Não auditado'}
                         </span>
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-right text-slate-700">

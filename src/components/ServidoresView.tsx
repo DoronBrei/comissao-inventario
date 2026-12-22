@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
 import { api, ApiClientError } from '../lib/api';
 import {
@@ -43,7 +43,9 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
   const [telefone, setTelefone] = useState('');
   const [unidade, setUnidade] = useState('');
   const [unidadeDropdownOpen, setUnidadeDropdownOpen] = useState(false);
+  const [activeUnidadeIdx, setActiveUnidadeIdx] = useState<number>(-1);
   const unidadeBlurTimer = useRef<number | null>(null);
+  const unidadeOptionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const canWrite = role === 'admin' || role === 'comissao';
 
@@ -61,6 +63,22 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
         (s.codigo || '').toLowerCase().includes(q),
     );
   }, [sortedSectors, unidade]);
+
+  useEffect(() => {
+    if (!unidadeDropdownOpen) {
+      setActiveUnidadeIdx(-1);
+      return;
+    }
+    if (activeUnidadeIdx >= filteredSectors.length) {
+      setActiveUnidadeIdx(filteredSectors.length > 0 ? 0 : -1);
+    }
+  }, [unidadeDropdownOpen, filteredSectors.length, activeUnidadeIdx]);
+
+  useEffect(() => {
+    if (unidadeDropdownOpen && activeUnidadeIdx >= 0) {
+      unidadeOptionRefs.current[activeUnidadeIdx]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [unidadeDropdownOpen, activeUnidadeIdx]);
 
   const filtered = servidores.filter((s) => {
     const q = search.trim().toLowerCase();
@@ -100,6 +118,7 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
     setTelefone('');
     setUnidade('');
     setUnidadeDropdownOpen(false);
+    setActiveUnidadeIdx(-1);
     setModalOpen(true);
   };
 
@@ -112,6 +131,7 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
     setTelefone(srv.telefone || '');
     setUnidade(srv.unidade || '');
     setUnidadeDropdownOpen(false);
+    setActiveUnidadeIdx(-1);
     setModalOpen(true);
   };
 
@@ -349,6 +369,10 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
                   <input
                     maxLength={LIMITS.NAME_MAX}
                     value={unidade}
+                    role="combobox"
+                    aria-expanded={unidadeDropdownOpen}
+                    aria-autocomplete="list"
+                    aria-controls="servidor-unidade-listbox"
                     onFocus={() => {
                       if (unidadeBlurTimer.current) {
                         window.clearTimeout(unidadeBlurTimer.current);
@@ -358,11 +382,55 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
                     onBlur={() => {
                       unidadeBlurTimer.current = window.setTimeout(() => {
                         setUnidadeDropdownOpen(false);
+                        setActiveUnidadeIdx(-1);
                       }, 160);
                     }}
                     onChange={(e) => {
                       setUnidade(e.target.value);
                       setUnidadeDropdownOpen(true);
+                      setActiveUnidadeIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        if (!unidadeDropdownOpen) {
+                          setUnidadeDropdownOpen(true);
+                          setActiveUnidadeIdx(filteredSectors.length > 0 ? 0 : -1);
+                        } else if (filteredSectors.length > 0) {
+                          setActiveUnidadeIdx((prev) =>
+                            prev < filteredSectors.length - 1 ? prev + 1 : 0,
+                          );
+                        }
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (!unidadeDropdownOpen) {
+                          setUnidadeDropdownOpen(true);
+                          setActiveUnidadeIdx(
+                            filteredSectors.length > 0 ? filteredSectors.length - 1 : -1,
+                          );
+                        } else if (filteredSectors.length > 0) {
+                          setActiveUnidadeIdx((prev) =>
+                            prev > 0 ? prev - 1 : filteredSectors.length - 1,
+                          );
+                        }
+                      } else if (e.key === 'Enter') {
+                        if (
+                          unidadeDropdownOpen &&
+                          activeUnidadeIdx >= 0 &&
+                          activeUnidadeIdx < filteredSectors.length
+                        ) {
+                          e.preventDefault();
+                          setUnidade(filteredSectors[activeUnidadeIdx].nome);
+                          setUnidadeDropdownOpen(false);
+                          setActiveUnidadeIdx(-1);
+                        }
+                      } else if (e.key === 'Escape') {
+                        if (unidadeDropdownOpen) {
+                          e.preventDefault();
+                          setUnidadeDropdownOpen(false);
+                          setActiveUnidadeIdx(-1);
+                        }
+                      }
                     }}
                     placeholder="Digite parte do nome ou selecione na lista..."
                     className="w-full pl-3 pr-9 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
@@ -371,7 +439,10 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
                     type="button"
                     tabIndex={-1}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setUnidadeDropdownOpen((prev) => !prev)}
+                    onClick={() => {
+                      setUnidadeDropdownOpen((prev) => !prev);
+                      setActiveUnidadeIdx(-1);
+                    }}
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#006E3A] cursor-pointer"
                     title="Listar setores"
                   >
@@ -380,7 +451,11 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
                 </div>
 
                 {unidadeDropdownOpen && (
-                  <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white border border-[#C3E3CF] rounded-lg shadow-lg z-30 divide-y divide-slate-100">
+                  <div
+                    id="servidor-unidade-listbox"
+                    role="listbox"
+                    className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white border border-[#C3E3CF] rounded-lg shadow-lg z-30 divide-y divide-slate-100"
+                  >
                     {filteredSectors.length === 0 ? (
                       <div className="px-3 py-2.5 text-xs text-slate-500">
                         {sortedSectors.length === 0
@@ -388,27 +463,42 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
                           : 'Nenhum setor correspondente. O texto digitado será mantido.'}
                       </div>
                     ) : (
-                      filteredSectors.map((sec) => (
-                        <button
-                          key={sec.id}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setUnidade(sec.nome);
-                            setUnidadeDropdownOpen(false);
-                          }}
-                          className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 hover:bg-[#E8F5ED] cursor-pointer ${
-                            unidade === sec.nome ? 'bg-[#E8F5ED] font-semibold text-[#004222]' : 'text-slate-700'
-                          }`}
-                        >
-                          <span className="truncate">{sec.nome}</span>
-                          {sec.codigo && (
-                            <span className="font-mono-tabular text-[11px] text-[#006E3A] shrink-0">
-                              {sec.codigo}
-                            </span>
-                          )}
-                        </button>
-                      ))
+                      filteredSectors.map((sec, idx) => {
+                        const isActive = idx === activeUnidadeIdx;
+                        const isSelected = unidade === sec.nome;
+                        return (
+                          <button
+                            key={sec.id}
+                            ref={(el) => {
+                              unidadeOptionRefs.current[idx] = el;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected || isActive}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => setActiveUnidadeIdx(idx)}
+                            onClick={() => {
+                              setUnidade(sec.nome);
+                              setUnidadeDropdownOpen(false);
+                              setActiveUnidadeIdx(-1);
+                            }}
+                            className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-[#D8EFE1] font-semibold text-[#004222]'
+                                : isSelected
+                                  ? 'bg-[#E8F5ED] font-semibold text-[#004222]'
+                                  : 'text-slate-700 hover:bg-[#E8F5ED]'
+                            }`}
+                          >
+                            <span className="truncate">{sec.nome}</span>
+                            {sec.codigo && (
+                              <span className="font-mono-tabular text-[11px] text-[#006E3A] shrink-0">
+                                {sec.codigo}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 )}

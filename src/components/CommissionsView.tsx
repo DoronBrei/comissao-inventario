@@ -206,8 +206,8 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     | 'titulo'
     | 'commissionName'
     | 'setorNome'
-    | 'responsavelNome'
-    | 'dataPrevista'
+    | 'dataInicio'
+    | 'dataFim'
     | 'dataConclusao'
     | 'status';
 
@@ -220,13 +220,13 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     {
       titulo: (s) => s.titulo,
       commissionName: (s) => commissions.find((c) => c.id === s.commissionId)?.nome || '',
-      setorNome: (s) => s.setorNome || '',
-      responsavelNome: (s) => s.responsavelNome,
-      dataPrevista: (s) => s.dataPrevista,
+      setorNome: (s) => s.setorNome || 'Todos os setores',
+      dataInicio: (s) => s.dataInicio || s.dataPrevista,
+      dataFim: (s) => s.dataFim || s.dataPrevista,
       dataConclusao: (s) => s.dataConclusao || '',
       status: (s) => s.status,
     },
-    'dataPrevista',
+    'dataInicio',
     'asc',
   );
 
@@ -272,6 +272,8 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [unlinkedMemberNames, setUnlinkedMemberNames] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
+  const [activeMemberIdx, setActiveMemberIdx] = useState(-1);
+  const memberOptionRefs = React.useRef<(HTMLLabelElement | null)[]>([]);
   const [membersSaving, setMembersSaving] = useState(false);
   const [pdfExtracting, setPdfExtracting] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -284,9 +286,8 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   const [schedModalOpen, setSchedModalOpen] = useState(false);
   const [schedCommId, setSchedCommId] = useState('');
   const [schedTitulo, setSchedTitulo] = useState('');
-  const [schedSetor, setSchedSetor] = useState('');
-  const [schedResp, setSchedResp] = useState('');
-  const [schedDataPrev, setSchedDataPrev] = useState(new Date().toISOString().slice(0, 10));
+  const [schedDataInicio, setSchedDataInicio] = useState(new Date().toISOString().slice(0, 10));
+  const [schedDataFim, setSchedDataFim] = useState(new Date().toISOString().slice(0, 10));
   const [schedObs, setSchedObs] = useState('');
 
   // Activity Report form state
@@ -302,9 +303,43 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   const [repParecer, setRepParecer] = useState('');
   const [repSaving, setRepSaving] = useState(false);
 
+  const selectedRepCommission = useMemo(
+    () => commissions.find((c) => c.id === (repCommId || commissions[0]?.id)) || null,
+    [commissions, repCommId],
+  );
+
+  const repCommissionMembers = useMemo(() => {
+    if (!selectedRepCommission) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (raw?: string) => {
+      const clean = normalizeServidorNome(raw || '');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    add(selectedRepCommission.presidenteNome);
+    (selectedRepCommission.membrosNomes || []).forEach(add);
+    return list;
+  }, [selectedRepCommission]);
+
+  useEffect(() => {
+    if (repCommissionMembers.length === 0) return;
+    const stillValid = repCommissionMembers.some(
+      (m) => m.toLowerCase() === repResp.trim().toLowerCase(),
+    );
+    if (!stillValid) {
+      setRepResp(repCommissionMembers[0]);
+    }
+  }, [repCommissionMembers, repResp]);
+
   // Quick in-loco conference launcher inside Activity Reports tab
   const [confSetorId, setConfSetorId] = useState('');
   const [confResp, setConfResp] = useState('');
+  const [confIntegrantes, setConfIntegrantes] = useState<string[]>([]);
+  const [confNovoIntegrante, setConfNovoIntegrante] = useState('');
   const [confStarting, setConfStarting] = useState(false);
 
   // Audit Session form modal
@@ -314,6 +349,67 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   const [auditSetorId, setAuditSetorId] = useState('');
   const [auditSetorNome, setAuditSetorNome] = useState('Todos os Setores');
   const [auditResp, setAuditResp] = useState('');
+  const [auditIntegrantes, setAuditIntegrantes] = useState<string[]>([]);
+  const [auditNovoIntegrante, setAuditNovoIntegrante] = useState('');
+
+  // Edit Audit Session Team modal
+  const [teamModalSession, setTeamModalSession] = useState<AuditSession | null>(null);
+  const [teamResp, setTeamResp] = useState('');
+  const [teamIntegrantes, setTeamIntegrantes] = useState<string[]>([]);
+  const [teamNovoIntegrante, setTeamNovoIntegrante] = useState('');
+  const [teamSaving, setTeamSaving] = useState(false);
+
+  const auditCommissionCandidates = useMemo(() => {
+    const comm = commissions.find((c) => c.id === auditCommId);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (raw?: string) => {
+      const clean = normalizeServidorNome(raw || '');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    if (comm) {
+      add(comm.presidenteNome);
+      (comm.membrosNomes || []).forEach(add);
+    } else {
+      commissions.forEach((c) => {
+        add(c.presidenteNome);
+        (c.membrosNomes || []).forEach(add);
+      });
+    }
+    servidores.forEach((s) => add(s.nome));
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [auditCommId, commissions, servidores]);
+
+  const teamCommissionCandidates = useMemo(() => {
+    const comm = teamModalSession?.commissionId
+      ? commissions.find((c) => c.id === teamModalSession.commissionId)
+      : undefined;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (raw?: string) => {
+      const clean = normalizeServidorNome(raw || '');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    if (comm) {
+      add(comm.presidenteNome);
+      (comm.membrosNomes || []).forEach(add);
+    } else {
+      commissions.forEach((c) => {
+        add(c.presidenteNome);
+        (c.membrosNomes || []).forEach(add);
+      });
+    }
+    servidores.forEach((s) => add(s.nome));
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [teamModalSession, commissions, servidores]);
 
   const filteredPresidentes = useMemo(() => {
     const q = presidenteSearch.trim().toLowerCase();
@@ -597,15 +693,21 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     if (!canWrite) return;
     const targetCommId = schedCommId || commissions[0]?.id;
     if (!targetCommId) return;
+    if (schedDataInicio && schedDataFim && schedDataFim < schedDataInicio) {
+      setActionError('A data de término não pode ser anterior à data de início.');
+      return;
+    }
     setActionError(null);
 
     try {
       const created = await api.createSchedule(workspaceId, {
         commissionId: targetCommId,
         titulo: schedTitulo.trim().slice(0, 160),
-        setorNome: schedSetor.trim().slice(0, LIMITS.NAME_MAX),
-        responsavelNome: schedResp.trim().slice(0, LIMITS.NAME_MAX),
-        dataPrevista: schedDataPrev.slice(0, 20),
+        setorNome: 'Todos os setores',
+        responsavelNome: 'Todos os integrantes da comissão',
+        dataInicio: schedDataInicio.slice(0, 20),
+        dataFim: schedDataFim.slice(0, 20),
+        dataPrevista: (schedDataFim || schedDataInicio).slice(0, 20),
         observacoes: schedObs.trim().slice(0, 500),
       });
       onScheduleCreated?.(created);
@@ -709,7 +811,10 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
           0,
           LIMITS.NAME_MAX,
         ),
+        integrantesNomes: confIntegrantes,
       });
+      setConfIntegrantes([]);
+      setConfNovoIntegrante('');
       onAuditSessionCreated?.(created);
       onOpenAuditMobile(created);
     } catch (error) {
@@ -745,14 +850,44 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
         setorId: auditSetorId.slice(0, 128),
         setorNome: auditSetorNome.slice(0, LIMITS.NAME_MAX),
         responsavelEquipe: auditResp.trim().slice(0, LIMITS.NAME_MAX),
+        integrantesNomes: auditIntegrantes,
       });
       onAuditSessionCreated?.(created);
       setMonitoredAuditId(created.id);
       setAuditModalOpen(false);
       setAuditTitulo('');
       setAuditResp('');
+      setAuditIntegrantes([]);
+      setAuditNovoIntegrante('');
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Erro ao gerar sessão de auditoria.');
+    }
+  };
+
+  const openTeamModal = (session: AuditSession) => {
+    setTeamModalSession(session);
+    setTeamResp(session.responsavelEquipe || '');
+    setTeamIntegrantes(Array.isArray(session.integrantesNomes) ? session.integrantesNomes : []);
+    setTeamNovoIntegrante('');
+  };
+
+  const handleSaveTeamModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamModalSession || !canWrite) return;
+    if (!teamResp.trim()) return;
+    setTeamSaving(true);
+    setActionError(null);
+    try {
+      const updated = await api.updateAuditSession(workspaceId, teamModalSession.id, {
+        responsavelEquipe: teamResp.trim().slice(0, LIMITS.NAME_MAX),
+        integrantesNomes: teamIntegrantes,
+      });
+      onAuditSessionUpdated?.(updated);
+      setTeamModalSession(null);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Erro ao atualizar equipe da auditoria.');
+    } finally {
+      setTeamSaving(false);
     }
   };
 
@@ -840,9 +975,10 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const today = new Date().toISOString().slice(0, 10);
                     setSchedCommId(commissions[0]?.id || '');
-                    setSchedResp(servidores[0]?.nome || '');
-                    setSchedSetor(sectors[0]?.nome || '');
+                    setSchedDataInicio(today);
+                    setSchedDataFim(today);
                     setSchedModalOpen(true);
                   }}
                   disabled={commissions.length === 0}
@@ -1038,9 +1174,9 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                     <tr>
                       <SortableTh label="Atividade / Etapa" sortKey="titulo" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
                       <SortableTh label="Comissão" sortKey="commissionName" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Setor" sortKey="setorNome" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Responsável" sortKey="responsavelNome" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Prevista" sortKey="dataPrevista" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                      <SortableTh label="Abrangência" sortKey="setorNome" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                      <SortableTh label="Início" sortKey="dataInicio" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                      <SortableTh label="Término" sortKey="dataFim" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
                       <SortableTh label="Conclusão" sortKey="dataConclusao" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
                       <SortableTh label="Status" sortKey="status" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
                       {canWrite && <th className="px-4 py-3 text-right">Ações</th>}
@@ -1059,10 +1195,14 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-3 text-slate-600">{commName}</td>
-                          <td className="px-4 py-3 text-slate-700">{sc.setorNome || '—'}</td>
-                          <td className="px-4 py-3 text-slate-700">{sc.responsavelNome}</td>
+                          <td className="px-4 py-3 text-slate-700">
+                            {sc.setorNome || 'Todos os setores'}
+                          </td>
                           <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
-                            {formatDateBR(sc.dataPrevista)}
+                            {sc.dataInicio ? formatDateBR(sc.dataInicio) : '—'}
+                          </td>
+                          <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
+                            {formatDateBR(sc.dataFim || sc.dataPrevista)}
                           </td>
                           <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
                             {formatDateBR(sc.dataConclusao)}
@@ -1127,58 +1267,149 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                 Cadastre setores na aba &ldquo;Setores&rdquo; para iniciar uma conferência in loco.
               </p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Setor a Conferir
-                  </label>
-                  <select
-                    value={confSetorId || sectors[0]?.id || ''}
-                    onChange={(e) => setConfSetorId(e.target.value)}
-                    className="w-full min-h-[40px] px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Setor a Conferir
+                    </label>
+                    <select
+                      value={confSetorId || sectors[0]?.id || ''}
+                      onChange={(e) => setConfSetorId(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                    >
+                      {sectors.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          {sec.codigo} — {sec.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Membro Responsável
+                    </label>
+                    <input
+                      type="text"
+                      list="conf-resp-candidates"
+                      value={confResp}
+                      onChange={(e) => setConfResp(e.target.value)}
+                      placeholder="Nome do conferente (opcional)"
+                      className="w-full min-h-[40px] px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                    />
+                    <datalist id="conf-resp-candidates">
+                      {auditCommissionCandidates.map((nome) => (
+                        <option key={nome} value={nome} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!canWrite || confStarting}
+                    onClick={() => void handleStartInLocoConference()}
+                    className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] disabled:opacity-50 cursor-pointer"
                   >
-                    {sectors.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.codigo} — {sec.nome}
-                      </option>
-                    ))}
-                  </select>
+                    <CheckCircle2 className="w-4 h-4" />
+                    {confStarting
+                      ? 'Abrindo...'
+                      : auditSessions.some((a) => {
+                            const target = sectors.find((s) => s.id === (confSetorId || sectors[0]?.id));
+                            return (
+                              a.status === 'ativa' &&
+                              target &&
+                              ((a.setorId && a.setorId === target.id) ||
+                                a.setorNome.toLowerCase() === target.nome.toLowerCase())
+                            );
+                          })
+                        ? 'Retomar Conferência in loco'
+                        : 'Iniciar Conferência in loco'}
+                  </button>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Membro Responsável
-                  </label>
-                  <input
-                    type="text"
-                    value={confResp}
-                    onChange={(e) => setConfResp(e.target.value)}
-                    placeholder="Nome do conferente (opcional)"
-                    className="w-full min-h-[40px] px-3 py-2 text-xs border border-slate-200 rounded-lg"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={!canWrite || confStarting}
-                  onClick={() => void handleStartInLocoConference()}
-                  className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {confStarting
-                    ? 'Abrindo...'
-                    : auditSessions.some((a) => {
-                          const target = sectors.find((s) => s.id === (confSetorId || sectors[0]?.id));
-                          return (
-                            a.status === 'ativa' &&
-                            target &&
-                            ((a.setorId && a.setorId === target.id) ||
-                              a.setorNome.toLowerCase() === target.nome.toLowerCase())
-                          );
-                        })
-                      ? 'Retomar Conferência in loco'
-                      : 'Iniciar Conferência in loco'}
-                </button>
+                {canWrite && (
+                  <div className="p-3 rounded-lg bg-[#F4F9F6] border border-[#DCECE2] space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <span className="text-[11px] font-semibold text-slate-700 shrink-0">
+                        Outros integrantes na conferência (opcional):
+                      </span>
+                      <div className="flex flex-1 gap-2">
+                        <input
+                          type="text"
+                          list="conf-extra-candidates"
+                          value={confNovoIntegrante}
+                          onChange={(e) => setConfNovoIntegrante(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const clean = normalizeServidorNome(confNovoIntegrante);
+                              if (
+                                clean &&
+                                clean.toLowerCase() !== confResp.trim().toLowerCase() &&
+                                !confIntegrantes.some((x) => x.toLowerCase() === clean.toLowerCase())
+                              ) {
+                                setConfIntegrantes((prev) => [...prev, clean]);
+                              }
+                              setConfNovoIntegrante('');
+                            }
+                          }}
+                          placeholder="Incluir outro servidor (ex.: para 2ª etapa)..."
+                          className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+                        />
+                        <datalist id="conf-extra-candidates">
+                          {auditCommissionCandidates
+                            .filter(
+                              (n) =>
+                                n.toLowerCase() !== confResp.trim().toLowerCase() &&
+                                !confIntegrantes.some((x) => x.toLowerCase() === n.toLowerCase()),
+                            )
+                            .map((nome) => (
+                              <option key={nome} value={nome} />
+                            ))}
+                        </datalist>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = normalizeServidorNome(confNovoIntegrante);
+                            if (
+                              clean &&
+                              clean.toLowerCase() !== confResp.trim().toLowerCase() &&
+                              !confIntegrantes.some((x) => x.toLowerCase() === clean.toLowerCase())
+                            ) {
+                              setConfIntegrantes((prev) => [...prev, clean]);
+                            }
+                            setConfNovoIntegrante('');
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#004D28] bg-white border border-[#C3E3CF] rounded-lg hover:bg-[#E8F5ED] cursor-pointer"
+                        >
+                          + Incluir
+                        </button>
+                      </div>
+                    </div>
+                    {confIntegrantes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {confIntegrantes.map((nome) => (
+                          <span
+                            key={nome}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white text-[#004D28] border border-[#C3E3CF] rounded-md"
+                          >
+                            {nome}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfIntegrantes((prev) => prev.filter((x) => x !== nome))
+                              }
+                              className="hover:text-red-700 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1283,16 +1514,36 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Responsável *
+                      Membro Responsável *
                     </label>
-                    <input
-                      required
-                      maxLength={LIMITS.NAME_MAX}
-                      value={repResp}
-                      onChange={(e) => setRepResp(e.target.value)}
-                      placeholder="Nome do relator"
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                    />
+                    {repCommissionMembers.length > 0 ? (
+                      <select
+                        required
+                        value={repResp}
+                        onChange={(e) => setRepResp(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#006E3A]"
+                      >
+                        {repCommissionMembers.map((memberName) => (
+                          <option key={memberName} value={memberName}>
+                            {memberName}
+                            {selectedRepCommission?.presidenteNome &&
+                            normalizeServidorNome(selectedRepCommission.presidenteNome).toLowerCase() ===
+                              memberName.toLowerCase()
+                              ? ' (Presidente)'
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        required
+                        maxLength={LIMITS.NAME_MAX}
+                        value={repResp}
+                        onChange={(e) => setRepResp(e.target.value)}
+                        placeholder="Nome do relator"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -1459,6 +1710,11 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                         <p className="text-xs text-slate-500">
                           {session.setorNome} · Resp.: {session.responsavelEquipe}
                         </p>
+                        {Array.isArray(session.integrantesNomes) && session.integrantesNomes.length > 0 && (
+                          <p className="text-[11px] text-[#004D28] mt-0.5">
+                            Equipe adicional: {session.integrantesNomes.join(', ')}
+                          </p>
+                        )}
                         <h4 className="text-sm font-bold text-slate-900 mt-0.5">{session.titulo}</h4>
                       </div>
                       <span
@@ -1498,6 +1754,20 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                         <QrCode className="w-3.5 h-3.5" />
                         QR Code
                       </button>
+
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTeamModal(session);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          Equipe
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -1688,6 +1958,37 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                     type="text"
                     value={presidenteSearch}
                     onChange={(e) => setPresidenteSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (filteredPresidentes.length === 0) {
+                        if (e.key === 'Escape') setPresidenteSearch('');
+                        return;
+                      }
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        const currentIdx = filteredPresidentes.findIndex((s) => s.id === commPresidenteId);
+                        const nextIdx =
+                          e.key === 'ArrowDown'
+                            ? currentIdx < 0
+                              ? 0
+                              : (currentIdx + 1) % filteredPresidentes.length
+                            : currentIdx <= 0
+                              ? filteredPresidentes.length - 1
+                              : currentIdx - 1;
+                        const next = filteredPresidentes[nextIdx];
+                        if (next) {
+                          setCommPresidenteId(next.id);
+                          setCommPresidenteNome(next.nome);
+                        }
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!commPresidenteId && filteredPresidentes[0]) {
+                          setCommPresidenteId(filteredPresidentes[0].id);
+                          setCommPresidenteNome(filteredPresidentes[0].nome);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setPresidenteSearch('');
+                      }
+                    }}
                     placeholder="Buscar servidor por nome, matrícula ou QRA..."
                     className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
                   />
@@ -1925,7 +2226,34 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                     <input
                       type="text"
                       value={memberSearch}
-                      onChange={(e) => setMemberSearch(e.target.value)}
+                      onChange={(e) => {
+                        setMemberSearch(e.target.value);
+                        setActiveMemberIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        const len = filteredServidoresForMembers.length;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          if (len === 0) return;
+                          const next = activeMemberIdx < 0 ? 0 : (activeMemberIdx + 1) % len;
+                          setActiveMemberIdx(next);
+                          memberOptionRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (len === 0) return;
+                          const next = activeMemberIdx <= 0 ? len - 1 : activeMemberIdx - 1;
+                          setActiveMemberIdx(next);
+                          memberOptionRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const targetIdx = activeMemberIdx >= 0 ? activeMemberIdx : 0;
+                          const srv = filteredServidoresForMembers[targetIdx];
+                          if (srv) toggleMemberId(srv.id);
+                        } else if (e.key === 'Escape') {
+                          setMemberSearch('');
+                          setActiveMemberIdx(-1);
+                        }
+                      }}
                       placeholder="Filtrar servidor..."
                       className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
                     />
@@ -1938,13 +2266,22 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                   </p>
                 ) : (
                   <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-60 overflow-y-auto">
-                    {filteredServidoresForMembers.map((srv) => {
+                    {filteredServidoresForMembers.map((srv, idx) => {
                       const checked = selectedMemberIds.includes(srv.id);
+                      const isActive = activeMemberIdx === idx;
                       return (
                         <label
                           key={srv.id}
+                          ref={(el) => {
+                            memberOptionRefs.current[idx] = el;
+                          }}
+                          onMouseEnter={() => setActiveMemberIdx(idx)}
                           className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs cursor-pointer transition-colors ${
-                            checked ? 'bg-[#E8F5ED]' : 'hover:bg-[#F3F9F5]'
+                            isActive
+                              ? 'bg-[#D8EFE1] ring-1 ring-inset ring-[#006E3A]/40'
+                              : checked
+                                ? 'bg-[#E8F5ED]'
+                                : 'hover:bg-[#F3F9F5]'
                           }`}
                         >
                           <div className="flex items-center gap-3 min-w-0">
@@ -2064,41 +2401,39 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
               </div>
+              <div className="p-3 rounded-lg bg-[#E8F5ED] border border-[#C3E3CF] text-[11px] text-[#004222] leading-relaxed">
+                <strong>Abrangência:</strong> esta etapa aplica-se a <strong>todos os setores</strong>, devendo cada integrante da comissão executar a mesma atividade em seu respectivo setor dentro do prazo abaixo.
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Setor Alvo</label>
-                  <input
-                    maxLength={LIMITS.NAME_MAX}
-                    value={schedSetor}
-                    onChange={(e) => setSchedSetor(e.target.value)}
-                    placeholder="Ex: Gerência Administrativa"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data Prevista *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data de Início *</label>
                   <input
                     type="date"
                     required
-                    value={schedDataPrev}
-                    onChange={(e) => setSchedDataPrev(e.target.value)}
+                    value={schedDataInicio}
+                    onChange={(e) => {
+                      setSchedDataInicio(e.target.value);
+                      if (schedDataFim && e.target.value > schedDataFim) {
+                        setSchedDataFim(e.target.value);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data de Término *</label>
+                  <input
+                    type="date"
+                    required
+                    min={schedDataInicio || undefined}
+                    value={schedDataFim}
+                    onChange={(e) => setSchedDataFim(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-lg"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Responsável *</label>
-                <input
-                  required
-                  maxLength={LIMITS.NAME_MAX}
-                  value={schedResp}
-                  onChange={(e) => setSchedResp(e.target.value)}
-                  placeholder="Nome do responsável pela execução"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Observações</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Observações / Orientações</label>
                 <textarea
                   rows={2}
                   maxLength={500}
@@ -2130,8 +2465,8 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
       {/* Modal: Gerar Link de Auditoria em Tempo Real */}
       {auditModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white border border-slate-200 shadow-xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
               <h3 className="text-base font-bold text-slate-900">Gerar Link de Auditoria em Campo</h3>
               <button
                 type="button"
@@ -2196,16 +2531,139 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Responsável pela Equipe de Campo *
+                  Responsável pela Conferência *
                 </label>
                 <input
                   required
+                  list="audit-resp-candidates"
                   maxLength={LIMITS.NAME_MAX}
                   value={auditResp}
                   onChange={(e) => setAuditResp(e.target.value)}
-                  placeholder="Nome do líder da auditoria em campo"
+                  placeholder="Nome do responsável principal"
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
+                <datalist id="audit-resp-candidates">
+                  {auditCommissionCandidates.map((nome) => (
+                    <option key={nome} value={nome} />
+                  ))}
+                </datalist>
+              </div>
+
+              {/* Integrantes adicionais (opcional) */}
+              <div className="space-y-2 p-3 rounded-lg bg-[#F4F9F6] border border-[#DCECE2]">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Integrantes Adicionais (opcional)
+                </label>
+                <p className="text-[11px] text-slate-500">
+                  Inclua outros servidores que participarão desta conferência além do responsável (ex.: para dividir o setor ou realizar a 2ª etapa de validação).
+                </p>
+
+                {auditIntegrantes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {auditIntegrantes.map((nome) => (
+                      <span
+                        key={nome}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-[#E8F5ED] text-[#004D28] border border-[#C3E3CF] rounded-md"
+                      >
+                        {nome}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAuditIntegrantes((prev) => prev.filter((x) => x !== nome))
+                          }
+                          className="hover:text-red-700 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    list="audit-extra-candidates"
+                    value={auditNovoIntegrante}
+                    onChange={(e) => setAuditNovoIntegrante(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const clean = normalizeServidorNome(auditNovoIntegrante);
+                        if (
+                          clean &&
+                          clean.toLowerCase() !== auditResp.trim().toLowerCase() &&
+                          !auditIntegrantes.some((x) => x.toLowerCase() === clean.toLowerCase())
+                        ) {
+                          setAuditIntegrantes((prev) => [...prev, clean]);
+                        }
+                        setAuditNovoIntegrante('');
+                      }
+                    }}
+                    placeholder="Adicionar integrante pelo nome..."
+                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+                  />
+                  <datalist id="audit-extra-candidates">
+                    {auditCommissionCandidates
+                      .filter(
+                        (n) =>
+                          n.toLowerCase() !== auditResp.trim().toLowerCase() &&
+                          !auditIntegrantes.some((x) => x.toLowerCase() === n.toLowerCase()),
+                      )
+                      .map((nome) => (
+                        <option key={nome} value={nome} />
+                      ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = normalizeServidorNome(auditNovoIntegrante);
+                      if (
+                        clean &&
+                        clean.toLowerCase() !== auditResp.trim().toLowerCase() &&
+                        !auditIntegrantes.some((x) => x.toLowerCase() === clean.toLowerCase())
+                      ) {
+                        setAuditIntegrantes((prev) => [...prev, clean]);
+                      }
+                      setAuditNovoIntegrante('');
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-[#004D28] bg-white border border-[#C3E3CF] rounded-lg hover:bg-[#E8F5ED] cursor-pointer"
+                  >
+                    + Incluir
+                  </button>
+                </div>
+
+                {auditCommissionCandidates.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto border border-slate-200 rounded-lg bg-white divide-y divide-slate-100">
+                    {auditCommissionCandidates
+                      .filter((n) => n.toLowerCase() !== auditResp.trim().toLowerCase())
+                      .map((nome) => {
+                        const checked = auditIntegrantes.some(
+                          (x) => x.toLowerCase() === nome.toLowerCase(),
+                        );
+                        return (
+                          <label
+                            key={nome}
+                            className="flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-[#F4F9F6]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAuditIntegrantes((prev) =>
+                                  checked
+                                    ? prev.filter((x) => x.toLowerCase() !== nome.toLowerCase())
+                                    : [...prev, nome],
+                                )
+                              }
+                              className="rounded border-slate-300 text-[#006E3A]"
+                            />
+                            <span className="truncate text-slate-800">{nome}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
@@ -2221,6 +2679,163 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                   className="px-5 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
                 >
                   Criar Sessão e Gerar Link
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Gerenciar Equipe da Sessão de Auditoria */}
+      {teamModalSession && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white border border-slate-200 shadow-xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Equipe da Conferência</h3>
+                <p className="text-[11px] text-slate-500">{teamModalSession.titulo}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTeamModalSession(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTeamModal} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Responsável pela Conferência *
+                </label>
+                <input
+                  required
+                  list="team-resp-candidates"
+                  maxLength={LIMITS.NAME_MAX}
+                  value={teamResp}
+                  onChange={(e) => setTeamResp(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+                <datalist id="team-resp-candidates">
+                  {teamCommissionCandidates.map((nome) => (
+                    <option key={nome} value={nome} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="space-y-2 p-3 rounded-lg bg-[#F4F9F6] border border-[#DCECE2]">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Integrantes Adicionais ({teamIntegrantes.length})
+                </label>
+
+                {teamIntegrantes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {teamIntegrantes.map((nome) => (
+                      <span
+                        key={nome}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-[#E8F5ED] text-[#004D28] border border-[#C3E3CF] rounded-md"
+                      >
+                        {nome}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTeamIntegrantes((prev) => prev.filter((x) => x !== nome))
+                          }
+                          className="hover:text-red-700 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    list="team-extra-candidates"
+                    value={teamNovoIntegrante}
+                    onChange={(e) => setTeamNovoIntegrante(e.target.value)}
+                    placeholder="Adicionar integrante pelo nome..."
+                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                  />
+                  <datalist id="team-extra-candidates">
+                    {teamCommissionCandidates
+                      .filter(
+                        (n) =>
+                          n.toLowerCase() !== teamResp.trim().toLowerCase() &&
+                          !teamIntegrantes.some((x) => x.toLowerCase() === n.toLowerCase()),
+                      )
+                      .map((nome) => (
+                        <option key={nome} value={nome} />
+                      ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = normalizeServidorNome(teamNovoIntegrante);
+                      if (
+                        clean &&
+                        clean.toLowerCase() !== teamResp.trim().toLowerCase() &&
+                        !teamIntegrantes.some((x) => x.toLowerCase() === clean.toLowerCase())
+                      ) {
+                        setTeamIntegrantes((prev) => [...prev, clean]);
+                      }
+                      setTeamNovoIntegrante('');
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-[#004D28] bg-white border border-[#C3E3CF] rounded-lg hover:bg-[#E8F5ED] cursor-pointer"
+                  >
+                    + Incluir
+                  </button>
+                </div>
+
+                {teamCommissionCandidates.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg bg-white divide-y divide-slate-100">
+                    {teamCommissionCandidates
+                      .filter((n) => n.toLowerCase() !== teamResp.trim().toLowerCase())
+                      .map((nome) => {
+                        const checked = teamIntegrantes.some(
+                          (x) => x.toLowerCase() === nome.toLowerCase(),
+                        );
+                        return (
+                          <label
+                            key={nome}
+                            className="flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-[#F4F9F6]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setTeamIntegrantes((prev) =>
+                                  checked
+                                    ? prev.filter((x) => x.toLowerCase() !== nome.toLowerCase())
+                                    : [...prev, nome],
+                                )
+                              }
+                              className="rounded border-slate-300 text-[#006E3A]"
+                            />
+                            <span className="truncate text-slate-800">{nome}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setTeamModalSession(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={teamSaving}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer disabled:opacity-60"
+                >
+                  {teamSaving ? 'Salvando...' : 'Salvar Equipe'}
                 </button>
               </div>
             </form>

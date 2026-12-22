@@ -124,6 +124,8 @@ const SCHEMA_STATEMENTS = [
     "titulo" text NOT NULL,
     "setor_nome" text DEFAULT '',
     "responsavel_nome" text NOT NULL,
+    "data_inicio" text DEFAULT '',
+    "data_fim" text DEFAULT '',
     "data_prevista" text NOT NULL,
     "data_conclusao" text DEFAULT '',
     "status" text DEFAULT 'pendente' NOT NULL,
@@ -161,6 +163,7 @@ const SCHEMA_STATEMENTS = [
     "setor_id" text DEFAULT '',
     "setor_nome" text NOT NULL,
     "responsavel_equipe" text NOT NULL,
+    "integrantes_nomes" jsonb DEFAULT '[]'::jsonb NOT NULL,
     "share_token" text NOT NULL,
     "status" text DEFAULT 'ativa' NOT NULL,
     "created_by" text NOT NULL,
@@ -183,10 +186,34 @@ const SCHEMA_STATEMENTS = [
     "conferido_por" text NOT NULL,
     "conferido_uid" text NOT NULL,
     "observacao" text DEFAULT '',
-    "checked_at" timestamp DEFAULT now() NOT NULL
+    "checked_at" timestamp DEFAULT now() NOT NULL,
+    "validado_etapa2" boolean DEFAULT false NOT NULL,
+    "validado_por" text DEFAULT '',
+    "validado_uid" text DEFAULT '',
+    "validado_em" timestamp,
+    "observacao_etapa2" text DEFAULT ''
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "audit_checks_session_asset_idx" ON "audit_checks" ("session_id", "asset_id")`,
   `CREATE INDEX IF NOT EXISTS "audit_checks_ws_session_idx" ON "audit_checks" ("workspace_id", "session_id")`,
+  `CREATE TABLE IF NOT EXISTS "untagged_assets" (
+    "id" text PRIMARY KEY NOT NULL,
+    "workspace_id" text NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,
+    "session_id" text NOT NULL REFERENCES "audit_sessions"("id") ON DELETE cascade,
+    "setor_id" text DEFAULT '',
+    "setor_nome" text NOT NULL,
+    "descricao" text NOT NULL,
+    "localizacao_fisica" text DEFAULT '',
+    "estado_bem" text DEFAULT 'bom' NOT NULL,
+    "status_bem" text DEFAULT 'em uso' NOT NULL,
+    "observacao" text DEFAULT '',
+    "conferido_por" text DEFAULT 'Auditor' NOT NULL,
+    "linked_asset_id" text DEFAULT '',
+    "linked_tombo" text DEFAULT '',
+    "status" text DEFAULT 'pendente' NOT NULL,
+    "created_at" timestamp DEFAULT now() NOT NULL,
+    "updated_at" timestamp DEFAULT now() NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS "untagged_assets_ws_session_idx" ON "untagged_assets" ("workspace_id", "session_id")`,
   `CREATE TABLE IF NOT EXISTS "audit_logs" (
     "id" text PRIMARY KEY NOT NULL,
     "workspace_id" text NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,
@@ -201,6 +228,14 @@ const SCHEMA_STATEMENTS = [
     "created_at" timestamp DEFAULT now() NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS "audit_logs_ws_created_idx" ON "audit_logs" ("workspace_id", "created_at")`,
+  `ALTER TABLE "commission_schedules" ADD COLUMN IF NOT EXISTS "data_inicio" text DEFAULT ''`,
+  `ALTER TABLE "commission_schedules" ADD COLUMN IF NOT EXISTS "data_fim" text DEFAULT ''`,
+  `ALTER TABLE "audit_sessions" ADD COLUMN IF NOT EXISTS "integrantes_nomes" jsonb DEFAULT '[]'::jsonb NOT NULL`,
+  `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_etapa2" boolean DEFAULT false NOT NULL`,
+  `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_por" text DEFAULT ''`,
+  `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_uid" text DEFAULT ''`,
+  `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_em" timestamp`,
+  `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "observacao_etapa2" text DEFAULT ''`,
 ];
 
 export async function ensureSchemaInitialized(): Promise<void> {

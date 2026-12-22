@@ -16,6 +16,7 @@ import {
   createSchedule,
   createSector,
   createServidor,
+  createUntaggedAsset,
   deleteActivityReport,
   deleteAsset,
   deleteAuditCheck,
@@ -23,22 +24,37 @@ import {
   deleteSchedule,
   deleteSector,
   deleteServidor,
+  deleteUntaggedAsset,
   ensureUserWorkspace,
   getAuditChecksForSession,
   getAuditLogs,
+  getPublicAuditBootstrap,
+  getUntaggedAssetsForSession,
   getWorkspaceBootstrap,
   getWorkspaceTombos,
   importAssetsBulk,
   joinWorkspaceViaLink,
+  linkUntaggedAssetToAsset,
+  publicAddSectorLocation,
+  publicCreateActivityReport,
+  publicCreateUntaggedAsset,
+  publicDeleteAuditCheck,
+  publicDeleteUntaggedAsset,
+  publicGetAuditChecks,
+  publicGetUntaggedAssets,
+  publicLinkUntaggedAsset,
+  publicUpsertAuditCheck,
+  publicValidateAuditCheckStage2,
   queryAssets,
   seedDemoData,
-  toggleAuditSessionStatus,
   updateAsset,
+  updateAuditSession,
   updateCommission,
   updateScheduleStatus,
   updateSector,
   updateServidor,
   upsertAuditCheck,
+  validateAuditCheckStage2,
 } from './src/db/repository.ts';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
 
@@ -79,7 +95,7 @@ async function startServer() {
     next();
   });
 
-  app.use(['/api/workspace', '/api/workspaces'], (_req, res, next) => {
+  app.use(['/api/workspace', '/api/workspaces', '/api/public'], (_req, res, next) => {
     if (!isSqlConfigured) {
       res.status(503).json({
         error:
@@ -424,12 +440,20 @@ async function startServer() {
 
   app.patch('/api/workspaces/:workspaceId/audit-sessions/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const body = req.body as { status?: string };
-      const updated = await toggleAuditSessionStatus(
+      const body = req.body as {
+        status?: string;
+        responsavelEquipe?: string;
+        integrantesNomes?: string[];
+      };
+      const updated = await updateAuditSession(
         req.params.workspaceId,
         req.user!.uid,
         req.params.id,
-        body.status || 'ativa',
+        {
+          status: body?.status,
+          responsavelEquipe: body?.responsavelEquipe,
+          integrantesNomes: body?.integrantesNomes,
+        },
       );
       res.json(updated);
     } catch (err) {
@@ -492,6 +516,25 @@ async function startServer() {
     },
   );
 
+  app.post(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/checks/:assetId/validate',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await validateAuditCheckStage2(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+          req.params.assetId,
+          req.body,
+        );
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao validar conferência na 2ª etapa.');
+      }
+    },
+  );
+
   app.delete(
     '/api/workspaces/:workspaceId/audit-sessions/:sessionId/checks/:assetId',
     requireAuth,
@@ -509,6 +552,291 @@ async function startServer() {
       }
     },
   );
+
+  // ---------------------------------------------------------------------------
+  // Untagged Assets ("Bens Sem Tombo") — Authenticated
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/untagged-assets',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const items = await getUntaggedAssetsForSession(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+        );
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao carregar bens sem tombo.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/untagged-assets',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await createUntaggedAsset(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+          req.body,
+        );
+        res.status(201).json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao cadastrar bem sem tombo.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/untagged-assets/:id/link',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as { assetId?: string; conferidoPor?: string; observacao?: string };
+        if (!body?.assetId || typeof body.assetId !== 'string') {
+          res.status(400).json({ error: 'Selecione o bem tombado para vinculação.' });
+          return;
+        }
+        const result = await linkUntaggedAssetToAsset(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+          req.params.id,
+          {
+            assetId: body.assetId,
+            conferidoPor: body.conferidoPor,
+            observacao: body.observacao,
+          },
+        );
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao vincular bem sem tombo.');
+      }
+    },
+  );
+
+  app.delete(
+    '/api/workspaces/:workspaceId/audit-sessions/:sessionId/untagged-assets/:id',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        await deleteUntaggedAsset(
+          req.params.workspaceId,
+          req.user!.uid,
+          req.params.sessionId,
+          req.params.id,
+        );
+        res.json({ ok: true });
+      } catch (err) {
+        sendError(res, err, 'Falha ao remover bem sem tombo.');
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // Public Token-Validated Audit Link Routes (incognito / multi-device access)
+  // ---------------------------------------------------------------------------
+  const readAuditToken = (req: express.Request): string => {
+    const headerVal = req.headers['x-audit-token'];
+    if (typeof headerVal === 'string' && headerVal.trim()) return headerVal.trim();
+    if (typeof req.query.token === 'string' && req.query.token.trim()) return req.query.token.trim();
+    return '';
+  };
+
+  app.get('/api/public/audit', async (req, res) => {
+    try {
+      const workspaceId = typeof req.query.w === 'string' ? req.query.w.trim() : '';
+      const auditId = typeof req.query.audit === 'string' ? req.query.audit.trim() : null;
+      const sectorId = typeof req.query.setor === 'string' ? req.query.setor.trim() : null;
+      const token = readAuditToken(req);
+      const data = await getPublicAuditBootstrap({
+        workspaceId,
+        auditId,
+        sectorId,
+        token,
+      });
+      res.json(data);
+    } catch (err) {
+      sendError(res, err, 'Falha ao abrir link de auditoria.');
+    }
+  });
+
+  app.get('/api/public/audit/:workspaceId/sessions/:sessionId/checks', async (req, res) => {
+    try {
+      const checks = await publicGetAuditChecks({
+        workspaceId: req.params.workspaceId,
+        sessionId: req.params.sessionId,
+        token: readAuditToken(req),
+      });
+      res.json({ checks });
+    } catch (err) {
+      sendError(res, err, 'Falha ao atualizar conferências.');
+    }
+  });
+
+  app.put(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/checks/:assetId',
+    async (req, res) => {
+      try {
+        const result = await publicUpsertAuditCheck({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          assetId: req.params.assetId,
+          input: req.body,
+        });
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao salvar conferência.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/checks/:assetId/validate',
+    async (req, res) => {
+      try {
+        const result = await publicValidateAuditCheckStage2({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          assetId: req.params.assetId,
+          input: req.body,
+        });
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao validar conferência na 2ª etapa.');
+      }
+    },
+  );
+
+  app.delete(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/checks/:assetId',
+    async (req, res) => {
+      try {
+        await publicDeleteAuditCheck({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          assetId: req.params.assetId,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        sendError(res, err, 'Falha ao desmarcar conferência.');
+      }
+    },
+  );
+
+  app.post('/api/public/audit/:workspaceId/sectors/:sectorId/locations', async (req, res) => {
+    try {
+      const body = req.body as { nome?: string; sessionId?: string };
+      const updated = await publicAddSectorLocation({
+        workspaceId: req.params.workspaceId,
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : undefined,
+        sectorId: req.params.sectorId,
+        token: readAuditToken(req),
+        nome: body?.nome || '',
+      });
+      res.json(updated);
+    } catch (err) {
+      sendError(res, err, 'Falha ao salvar local do setor.');
+    }
+  });
+
+  app.get(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/untagged-assets',
+    async (req, res) => {
+      try {
+        const items = await publicGetUntaggedAssets({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+        });
+        res.json({ items });
+      } catch (err) {
+        sendError(res, err, 'Falha ao atualizar bens sem tombo.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/untagged-assets',
+    async (req, res) => {
+      try {
+        const result = await publicCreateUntaggedAsset({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          input: req.body,
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao cadastrar bem sem tombo.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/untagged-assets/:id/link',
+    async (req, res) => {
+      try {
+        const body = req.body as { assetId?: string; conferidoPor?: string; observacao?: string };
+        if (!body?.assetId || typeof body.assetId !== 'string') {
+          res.status(400).json({ error: 'Selecione o bem tombado para vinculação.' });
+          return;
+        }
+        const result = await publicLinkUntaggedAsset({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          untaggedId: req.params.id,
+          input: {
+            assetId: body.assetId,
+            conferidoPor: body.conferidoPor,
+            observacao: body.observacao,
+          },
+        });
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao vincular bem sem tombo.');
+      }
+    },
+  );
+
+  app.delete(
+    '/api/public/audit/:workspaceId/sessions/:sessionId/untagged-assets/:id',
+    async (req, res) => {
+      try {
+        await publicDeleteUntaggedAsset({
+          workspaceId: req.params.workspaceId,
+          sessionId: req.params.sessionId,
+          token: readAuditToken(req),
+          untaggedId: req.params.id,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        sendError(res, err, 'Falha ao remover bem sem tombo.');
+      }
+    },
+  );
+
+  app.post('/api/public/audit/:workspaceId/sessions/:sessionId/reports', async (req, res) => {
+    try {
+      const created = await publicCreateActivityReport({
+        workspaceId: req.params.workspaceId,
+        sessionId: req.params.sessionId,
+        token: readAuditToken(req),
+        input: req.body,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      sendError(res, err, 'Falha ao enviar relatório de atividades.');
+    }
+  });
 
   // ---------------------------------------------------------------------------
   // PDF Member Extraction (Gemini)

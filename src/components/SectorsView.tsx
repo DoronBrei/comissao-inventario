@@ -57,11 +57,14 @@ function mergeUniqueSubSetores(existing: string[], additions: string[]): string[
   return result;
 }
 
+type SectorAuditStatus = 'auditado' | 'em_andamento' | 'nao_auditado';
+
 interface SectorRow {
   sector: Sector;
   patrimonioQtd: number;
   localizadosQtd: number;
   naoLocalizadosQtd: number;
+  status: SectorAuditStatus;
   ultimoInventarioAno: string;
 }
 
@@ -133,15 +136,18 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
         return matched ? acc + b.count : acc;
       }, 0);
 
-      // Find latest matching audit session for this sector
-      const matchingSession = sortedSessions.find(
+      // Find matching audit sessions for this sector
+      const matchingSessions = sortedSessions.filter(
         (s) =>
           s.setorId === sector.id ||
           s.setorNome.toLowerCase() === sectorNameLower ||
           s.setorNome.toLowerCase() === 'todos os setores',
       );
+      const matchingSession = matchingSessions[0];
 
       let localizadosQtd = 0;
+      let finalizadosQtd = 0;
+      let divergenciasQtd = 0;
       let naoLocalizadosQtd = 0;
       if (matchingSession && checksBySession[matchingSession.id]) {
         const checksForSector = checksBySession[matchingSession.id].filter(
@@ -151,23 +157,45 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
             matchingSession.setorNome.toLowerCase() === sectorNameLower,
         );
         checksForSector.forEach((chk) => {
-          if (
-            chk.resultado === 'conferido' ||
-            chk.resultado === 'conferido_manual' ||
-            chk.resultado === 'divergencia'
-          ) {
+          if (chk.resultado === 'conferido' || chk.resultado === 'conferido_manual') {
             localizadosQtd += 1;
+            finalizadosQtd += 1;
+          } else if (chk.resultado === 'divergencia') {
+            localizadosQtd += 1;
+            divergenciasQtd += 1;
           } else if (chk.resultado === 'nao_localizado') {
             naoLocalizadosQtd += 1;
+            finalizadosQtd += 1;
           }
         });
       }
 
       // Determine latest inventory year from audit sessions or activity reports
       let ultimoInventarioAno = '—';
-      const matchingReport = activityReports
+      const matchingReports = activityReports
         .filter((r) => r.setorNome.toLowerCase() === sectorNameLower)
-        .sort((a, b) => b.dataRelatorio.localeCompare(a.dataRelatorio))[0];
+        .sort((a, b) => b.dataRelatorio.localeCompare(a.dataRelatorio));
+      const matchingReport = matchingReports[0];
+
+      const hasClosedSession = matchingSessions.some((s) => s.status === 'encerrada');
+      const hasAnyActivity =
+        matchingSessions.length > 0 ||
+        matchingReports.length > 0 ||
+        finalizadosQtd + divergenciasQtd > 0;
+      const pendentesQtd = Math.max(0, patrimonioQtd - finalizadosQtd);
+
+      let status: SectorAuditStatus = 'nao_auditado';
+      if (patrimonioQtd > 0) {
+        if (pendentesQtd === 0) {
+          status = 'auditado';
+        } else if (hasAnyActivity) {
+          status = 'em_andamento';
+        }
+      } else if (hasClosedSession || matchingReports.length > 0) {
+        status = 'auditado';
+      } else if (hasAnyActivity) {
+        status = 'em_andamento';
+      }
 
       const sessionDate =
         toDateObj(matchingSession?.updatedAt) || toDateObj(matchingSession?.createdAt);
@@ -186,6 +214,7 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
         patrimonioQtd,
         localizadosQtd,
         naoLocalizadosQtd,
+        status,
         ultimoInventarioAno,
       };
     });
@@ -205,7 +234,7 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
     });
   }, [sectorRows, search]);
 
-  type SectorSortKey = 'nome' | 'patrimonioQtd' | 'localizadosQtd' | 'naoLocalizadosQtd' | 'ultimoInventarioAno';
+  type SectorSortKey = 'nome' | 'patrimonioQtd' | 'localizadosQtd' | 'naoLocalizadosQtd' | 'status' | 'ultimoInventarioAno';
   const { sortedItems: sortedRows, sortConfig, toggleSort } = useTableSort<SectorRow, SectorSortKey>(
     filteredRows,
     {
@@ -213,6 +242,7 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
       patrimonioQtd: (r) => r.patrimonioQtd,
       localizadosQtd: (r) => r.localizadosQtd,
       naoLocalizadosQtd: (r) => r.naoLocalizadosQtd,
+      status: (r) => (r.status === 'auditado' ? 0 : r.status === 'em_andamento' ? 1 : 2),
       ultimoInventarioAno: (r) => (r.ultimoInventarioAno === '—' ? '' : r.ultimoInventarioAno),
     },
     'nome',
@@ -450,12 +480,13 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
                   <SortableTh label="Patrimônio (Qtd)" sortKey="patrimonioQtd" sortConfig={sortConfig} onSort={toggleSort} align="right" className="px-4 py-3" />
                   <SortableTh label="Localizados (Qtd)" sortKey="localizadosQtd" sortConfig={sortConfig} onSort={toggleSort} align="right" className="px-4 py-3" />
                   <SortableTh label="Não Localizados (Qtd)" sortKey="naoLocalizadosQtd" sortConfig={sortConfig} onSort={toggleSort} align="right" className="px-4 py-3" />
+                  <SortableTh label="Situação" sortKey="status" sortConfig={sortConfig} onSort={toggleSort} className="px-4 py-3" />
                   <SortableTh label="Último Inventário (Ano)" sortKey="ultimoInventarioAno" sortConfig={sortConfig} onSort={toggleSort} align="right" className="px-4 py-3" />
                   {canWrite && <th className="px-4 py-3 text-right whitespace-nowrap">Ações</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sortedRows.map(({ sector, patrimonioQtd, localizadosQtd, naoLocalizadosQtd, ultimoInventarioAno }) => {
+                {sortedRows.map(({ sector, patrimonioQtd, localizadosQtd, naoLocalizadosQtd, status, ultimoInventarioAno }) => {
                   const subList = getSectorSubList(sector);
                   return (
                     <tr
@@ -490,6 +521,23 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
                         }`}
                       >
                         {naoLocalizadosQtd}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap font-semibold">
+                        <span
+                          className={
+                            status === 'auditado'
+                              ? 'text-[#006E3A]'
+                              : status === 'em_andamento'
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                          }
+                        >
+                          {status === 'auditado'
+                            ? 'Auditado'
+                            : status === 'em_andamento'
+                              ? 'Em andamento'
+                              : 'Não auditado'}
+                        </span>
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-right font-semibold text-slate-800 whitespace-nowrap">
                         {ultimoInventarioAno}
@@ -636,6 +684,40 @@ export const SectorsView: React.FC<SectorsViewProps> = ({
                     type="text"
                     value={responsavelSearch}
                     onChange={(e) => setResponsavelSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (filteredServidoresDropdown.length === 0) {
+                        if (e.key === 'Escape') setResponsavelSearch('');
+                        return;
+                      }
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        const currentIdx = filteredServidoresDropdown.findIndex((s) => s.id === responsavelId);
+                        const nextIdx =
+                          e.key === 'ArrowDown'
+                            ? currentIdx < 0
+                              ? 0
+                              : (currentIdx + 1) % filteredServidoresDropdown.length
+                            : currentIdx <= 0
+                              ? filteredServidoresDropdown.length - 1
+                              : currentIdx - 1;
+                        const next = filteredServidoresDropdown[nextIdx];
+                        if (next) {
+                          setResponsavelId(next.id);
+                          setResponsavelNome(next.nome);
+                          setResponsavelMatricula(next.matricula || '');
+                        }
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!responsavelId && filteredServidoresDropdown[0]) {
+                          const first = filteredServidoresDropdown[0];
+                          setResponsavelId(first.id);
+                          setResponsavelNome(first.nome);
+                          setResponsavelMatricula(first.matricula || '');
+                        }
+                      } else if (e.key === 'Escape') {
+                        setResponsavelSearch('');
+                      }
+                    }}
                     placeholder="Filtrar servidor por nome, matrícula ou QRA..."
                     className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
                   />

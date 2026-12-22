@@ -5,6 +5,7 @@ import {
   Building2,
   ClipboardCheck,
   FileSpreadsheet,
+  FileText,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -27,7 +28,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { SectorsView } from './components/SectorsView';
 import { ServidoresView } from './components/ServidoresView';
-import { api } from './lib/api';
+import { api, type PublicAuditBootstrapResponse } from './lib/api';
 import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
 import { ensureUserWorkspace, joinWorkspaceViaLink, seedInitialDemoData } from './lib/workspace';
 import {
@@ -50,7 +51,8 @@ type NavTab =
   | 'setores'
   | 'servidores'
   | 'relatorios_consolidado'
-  | 'relatorios_local';
+  | 'relatorios_local'
+  | 'relatorios_comissao';
 
 interface UrlDeepLink {
   workspaceId: string | null;
@@ -158,14 +160,70 @@ function MainApp() {
   const [checksBySession, setChecksBySession] = useState<Record<string, AuditCheck[]>>({});
   const [checksLoading, setChecksLoading] = useState(false);
 
+  // Public (incognito / unauthenticated) share-link state
+  const [publicLinkParams] = useState<UrlDeepLink>(() => readUrlParams());
+  const hasPublicLink = Boolean(
+    publicLinkParams.workspaceId &&
+      publicLinkParams.token &&
+      (publicLinkParams.auditId || publicLinkParams.sectorId),
+  );
+  const [publicLoading, setPublicLoading] = useState(false);
+  const [publicError, setPublicError] = useState<string | null>(null);
+  const [publicData, setPublicData] = useState<PublicAuditBootstrapResponse | null>(null);
+  const [forceLoginScreen, setForceLoginScreen] = useState(false);
+  const [publicRetryTick, setPublicRetryTick] = useState(0);
+
   // 1. Auth Listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (current) => {
       setUser(current);
       setAuthReady(true);
+      if (current) {
+        setForceLoginScreen(false);
+      }
     });
     return unsub;
   }, []);
+
+  // 1b. Load public audit link in incognito / unauthenticated mode
+  useEffect(() => {
+    if (!authReady || user || !hasPublicLink || forceLoginScreen) {
+      return;
+    }
+    let cancelled = false;
+    async function loadPublicLink() {
+      if (!publicLinkParams.workspaceId || !publicLinkParams.token) return;
+      setPublicLoading(true);
+      setPublicError(null);
+      try {
+        const res = await api.getPublicAuditBootstrap({
+          workspaceId: publicLinkParams.workspaceId,
+          auditId: publicLinkParams.auditId,
+          sectorId: publicLinkParams.sectorId,
+          token: publicLinkParams.token,
+        });
+        if (!cancelled) {
+          setPublicData(res);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPublicError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível abrir o link de auditoria.',
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setPublicLoading(false);
+        }
+      }
+    }
+    void loadPublicLink();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, hasPublicLink, forceLoginScreen, publicLinkParams, publicRetryTick]);
 
   // 2. Workspace Boot & Deep Link Handling
   useEffect(() => {
@@ -343,8 +401,12 @@ function MainApp() {
     [fieldView, sectors],
   );
 
-  // Loading Screen
-  if (!authReady || (user && workspaceLoading && (!workspaceId || (sectors.length === 0 && totalAssetsCount === 0 && !workspaceError)))) {
+  // Loading Screen (authenticated or public audit link)
+  if (
+    !authReady ||
+    (!user && hasPublicLink && !forceLoginScreen && publicLoading && !publicData && !publicError) ||
+    (user && workspaceLoading && (!workspaceId || (sectors.length === 0 && totalAssetsCount === 0 && !workspaceError)))
+  ) {
     return (
       <div className="min-h-screen bg-[#F4F9F6] flex items-center justify-center p-6">
         <div className="text-center space-y-2">
@@ -352,6 +414,61 @@ function MainApp() {
           <p className="text-xs font-medium text-slate-600">Carregando Inventário SAP...</p>
         </div>
       </div>
+    );
+  }
+
+  // Public (incognito / unauthenticated) share-link error screen
+  if (!user && hasPublicLink && !forceLoginScreen && publicError && !publicData) {
+    return (
+      <div className="min-h-screen bg-[#F4F9F6] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4">
+          <h2 className="text-base font-bold text-slate-900">Link de auditoria indisponível</h2>
+          <p className="text-xs text-slate-600 leading-relaxed break-words">{publicError}</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setPublicRetryTick((t) => t + 1)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
+            >
+              Tentar Novamente
+            </button>
+            <button
+              type="button"
+              onClick={() => setForceLoginScreen(true)}
+              className="px-4 py-2 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer"
+            >
+              Entrar com Google
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Public (incognito / unauthenticated) Field Audit / Sector QR View
+  if (!user && hasPublicLink && !forceLoginScreen && publicData && publicLinkParams.token) {
+    return (
+      <>
+        <FieldAuditView
+          workspaceId={publicData.workspaceId}
+          workspaceName={publicData.workspaceName}
+          defaultUserName="Auditor"
+          mode={publicData.mode}
+          auditSession={publicData.session}
+          sector={publicData.sector}
+          sectors={publicData.sectors}
+          commissions={publicData.commissions}
+          servidores={publicData.servidores}
+          canWrite={false}
+          publicToken={publicLinkParams.token}
+          initialAssets={publicData.assets}
+          initialChecks={publicData.checks}
+          initialUntaggedAssets={publicData.untaggedAssets}
+          onSignInRequest={() => setForceLoginScreen(true)}
+          onBackToDesktop={() => setForceLoginScreen(true)}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -498,6 +615,7 @@ function MainApp() {
       items: [
         { id: 'relatorios_consolidado', label: 'Consolidado', icon: <BarChart3 className="w-4 h-4" /> },
         { id: 'relatorios_local', label: 'Por Local', icon: <MapPin className="w-4 h-4" /> },
+        { id: 'relatorios_comissao', label: 'Por Comissão', icon: <FileText className="w-4 h-4" /> },
       ],
     },
   ];
@@ -510,6 +628,7 @@ function MainApp() {
     servidores: 'Cadastro de Servidores',
     relatorios_consolidado: 'Relatório Consolidado',
     relatorios_local: 'Relatório por Local',
+    relatorios_comissao: 'Relatório de Atividades da Comissão',
   };
 
   const renderNavContent = (onSelect?: () => void) => (
@@ -778,9 +897,17 @@ function MainApp() {
             />
           )}
 
-          {(activeTab === 'relatorios_consolidado' || activeTab === 'relatorios_local') && (
+          {(activeTab === 'relatorios_consolidado' ||
+            activeTab === 'relatorios_local' ||
+            activeTab === 'relatorios_comissao') && (
             <ReportsView
-              reportMode={activeTab === 'relatorios_local' ? 'por_local' : 'consolidado'}
+              reportMode={
+                activeTab === 'relatorios_local'
+                  ? 'por_local'
+                  : activeTab === 'relatorios_comissao'
+                    ? 'comissao_atividades'
+                    : 'consolidado'
+              }
               workspaceId={workspaceId}
               workspaceName={workspaceName}
               totalAssetsCount={totalAssetsCount}
@@ -791,6 +918,7 @@ function MainApp() {
               activityReports={activityReports}
               auditSessions={auditSessions}
               checksBySession={checksBySession}
+              schedules={schedules}
               checksLoading={checksLoading}
               onRefreshChecks={refreshAuditChecks}
             />

@@ -170,6 +170,8 @@ export const commissionSchedules = pgTable(
     titulo: text('titulo').notNull(),
     setorNome: text('setor_nome').default(''),
     responsavelNome: text('responsavel_nome').notNull(),
+    dataInicio: text('data_inicio').default(''),
+    dataFim: text('data_fim').default(''),
     dataPrevista: text('data_prevista').notNull(),
     dataConclusao: text('data_conclusao').default(''),
     status: text('status').notNull().default('pendente'),
@@ -219,6 +221,7 @@ export const auditSessions = pgTable(
     setorId: text('setor_id').default(''),
     setorNome: text('setor_nome').notNull(),
     responsavelEquipe: text('responsavel_equipe').notNull(),
+    integrantesNomes: jsonb('integrantes_nomes').$type<string[]>().notNull().default([]),
     shareToken: text('share_token').notNull(),
     status: text('status').notNull().default('ativa'),
     createdBy: text('created_by').notNull(),
@@ -250,11 +253,43 @@ export const auditChecks = pgTable(
     conferidoUid: text('conferido_uid').notNull(),
     observacao: text('observacao').default(''),
     checkedAt: timestamp('checked_at').defaultNow().notNull(),
+    validadoEtapa2: boolean('validado_etapa2').notNull().default(false),
+    validadoPor: text('validado_por').default(''),
+    validadoUid: text('validado_uid').default(''),
+    validadoEm: timestamp('validado_em'),
+    observacaoEtapa2: text('observacao_etapa2').default(''),
   },
   (table) => [
     uniqueIndex('audit_checks_session_asset_idx').on(table.sessionId, table.assetId),
     index('audit_checks_ws_session_idx').on(table.workspaceId, table.sessionId),
   ],
+);
+
+export const untaggedAssets = pgTable(
+  'untagged_assets',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => auditSessions.id, { onDelete: 'cascade' }),
+    setorId: text('setor_id').default(''),
+    setorNome: text('setor_nome').notNull(),
+    descricao: text('descricao').notNull(),
+    localizacaoFisica: text('localizacao_fisica').default(''),
+    estadoBem: text('estado_bem').notNull().default('bom'),
+    statusBem: text('status_bem').notNull().default('em uso'),
+    observacao: text('observacao').default(''),
+    conferidoPor: text('conferido_por').notNull().default('Auditor'),
+    linkedAssetId: text('linked_asset_id').default(''),
+    linkedTombo: text('linked_tombo').default(''),
+    status: text('status').notNull().default('pendente'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('untagged_assets_ws_session_idx').on(table.workspaceId, table.sessionId)],
 );
 
 export const auditLogs = pgTable(
