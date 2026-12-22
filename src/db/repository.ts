@@ -276,6 +276,7 @@ export async function joinWorkspaceViaLink(params: {
   inviteToken: string;
   auditId?: string | null;
   sectorId?: string | null;
+  commissionId?: string | null;
 }) {
   try {
     await upsertUser(params.uid, params.email, params.displayName);
@@ -312,9 +313,21 @@ export async function joinWorkspaceViaLink(params: {
       };
     }
 
-    // Validate inviteToken against target auditSession or sector
+    // Validate inviteToken against target commission, auditSession, or sector
     let validToken = false;
-    if (params.auditId) {
+    if (params.commissionId) {
+      const [comm] = await db
+        .select()
+        .from(commissions)
+        .where(
+          and(
+            eq(commissions.id, params.commissionId),
+            eq(commissions.workspaceId, params.workspaceId),
+          ),
+        )
+        .limit(1);
+      validToken = Boolean(comm && tokensMatch(comm.shareToken, params.inviteToken));
+    } else if (params.auditId) {
       const [session] = await db
         .select()
         .from(auditSessions)
@@ -440,6 +453,18 @@ export async function getWorkspaceBootstrap(workspaceId: string, uid: string) {
         .orderBy(desc(auditChecks.checkedAt)),
     ]);
 
+    const ensuredCommissions = await Promise.all(
+      commissionRows.map(async (c) => {
+        if (c.shareToken && c.shareToken.trim()) return c;
+        const nextToken = makeToken(24);
+        await db
+          .update(commissions)
+          .set({ shareToken: nextToken })
+          .where(and(eq(commissions.id, c.id), eq(commissions.workspaceId, workspaceId)));
+        return { ...c, shareToken: nextToken };
+      }),
+    );
+
     const checksBySession: Record<string, typeof allChecksRows> = {};
     for (const chk of allChecksRows) {
       if (!checksBySession[chk.sessionId]) checksBySession[chk.sessionId] = [];
@@ -463,7 +488,7 @@ export async function getWorkspaceBootstrap(workspaceId: string, uid: string) {
         nome: normalizeServidorNome(s.nome),
         qra: normalizeServidorQra(s.qra),
       })),
-      commissions: commissionRows.map((c) => ({
+      commissions: ensuredCommissions.map((c) => ({
         ...c,
         presidenteNome: normalizeServidorNome(c.presidenteNome),
         membrosNomes: Array.isArray(c.membrosNomes)
@@ -1282,6 +1307,117 @@ export async function deleteServidor(workspaceId: string, uid: string, servidorI
   }
 }
 
+export interface BulkServidorImportRow {
+  matricula: string;
+  nome: string;
+  qra?: string;
+  telefone?: string;
+  unidade?: string;
+}
+
+export async function importServidoresBulk(
+  workspaceId: string,
+  uid: string,
+  rows: BulkServidorImportRow[],
+) {
+  try {
+    await assertWorkspaceAccess(workspaceId, uid, true);
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { insertedCount: 0, skippedDuplicates: 0, skippedInvalid: 0, created: [] };
+    }
+    if (rows.length > 5000) {
+      throw new AppHttpError(400, 'Limite máximo de 5.000 servidores por importação.');
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ matricula: servidores.matricula })
+        .from(servidores)
+        .where(eq(servidores.workspaceId, workspaceId));
+
+      const existingMatriculas = new Set(
+        existing
+          .map((s) => (s.matricula || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const seenInBatch = new Set<string>();
+      const toInsert: (typeof servidores.$inferInsert)[] = [];
+      let skippedDuplicates = 0;
+      let skippedInvalid = 0;
+
+      for (const rawRow of rows) {
+        if (!rawRow || typeof rawRow !== 'object') {
+          skippedInvalid += 1;
+          continue;
+        }
+        const row = rawRow as Partial<BulkServidorImportRow>;
+        const cleanMatricula =
+          typeof row.matricula === 'string' || typeof row.matricula === 'number'
+            ? String(row.matricula).trim().slice(0, 40)
+            : '';
+        const cleanNome =
+          typeof row.nome === 'string'
+            ? normalizeServidorNome(row.nome).slice(0, 120)
+            : '';
+
+        if (!cleanMatricula || !cleanNome) {
+          skippedInvalid += 1;
+          continue;
+        }
+
+        const matKey = cleanMatricula.toLowerCase();
+        if (existingMatriculas.has(matKey) || seenInBatch.has(matKey)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        seenInBatch.add(matKey);
+
+        toInsert.push({
+          id: makeId('srv'),
+          workspaceId,
+          matricula: cleanMatricula,
+          nome: cleanNome,
+          qra:
+            typeof row.qra === 'string'
+              ? normalizeServidorQra(row.qra).slice(0, 60)
+              : '',
+          telefone:
+            typeof row.telefone === 'string' || typeof row.telefone === 'number'
+              ? String(row.telefone).trim().slice(0, 40)
+              : '',
+          unidade:
+            typeof row.unidade === 'string'
+              ? row.unidade.trim().slice(0, 120)
+              : '',
+          createdBy: uid,
+        });
+      }
+
+      const createdRows: (typeof servidores.$inferSelect)[] = [];
+      for (let i = 0; i < toInsert.length; i += 400) {
+        const chunk = toInsert.slice(i, i + 400);
+        const inserted = await tx.insert(servidores).values(chunk).returning();
+        createdRows.push(...inserted);
+      }
+
+      return {
+        insertedCount: createdRows.length,
+        skippedDuplicates,
+        skippedInvalid,
+        created: createdRows,
+      };
+    });
+
+    return result;
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('importServidoresBulk failed:', error);
+    throw new AppHttpError(500, 'Erro ao importar servidores no banco de dados.', {
+      cause: error,
+    });
+  }
+}
+
 export async function createCommission(
   workspaceId: string,
   uid: string,
@@ -1312,13 +1448,14 @@ export async function createCommission(
         presidenteNome: normalizeServidorNome(input.presidenteNome).slice(0, 120),
         presidenteId: (input.presidenteId || '').slice(0, 128),
         membrosNomes: Array.isArray(input.membrosNomes)
-          ? input.membrosNomes.slice(0, 30).map((m) => normalizeServidorNome(m))
+          ? input.membrosNomes.slice(0, 1000).map((m) => normalizeServidorNome(m))
           : [],
-        membrosIds: Array.isArray(input.membrosIds) ? input.membrosIds.slice(0, 30) : [],
+        membrosIds: Array.isArray(input.membrosIds) ? input.membrosIds.slice(0, 1000) : [],
         dataInicio: (input.dataInicio || '').slice(0, 20),
         dataFim: (input.dataFim || '').slice(0, 20),
         objetivo: (input.objetivo || '').trim().slice(0, 500),
         status: input.status || 'ativa',
+        shareToken: makeToken(24),
         createdBy: uid,
       })
       .returning();
@@ -1358,8 +1495,8 @@ export async function updateCommission(
       patch.presidenteNome = normalizeServidorNome(input.presidenteNome).slice(0, 120);
     if (input.presidenteId !== undefined) patch.presidenteId = input.presidenteId.slice(0, 128);
     if (input.membrosNomes !== undefined)
-      patch.membrosNomes = input.membrosNomes.slice(0, 30).map((m) => normalizeServidorNome(m));
-    if (input.membrosIds !== undefined) patch.membrosIds = input.membrosIds.slice(0, 30);
+      patch.membrosNomes = input.membrosNomes.slice(0, 1000).map((m) => normalizeServidorNome(m));
+    if (input.membrosIds !== undefined) patch.membrosIds = input.membrosIds.slice(0, 1000);
     if (input.dataInicio !== undefined) patch.dataInicio = input.dataInicio.slice(0, 20);
     if (input.dataFim !== undefined) patch.dataFim = input.dataFim.slice(0, 20);
     if (input.objetivo !== undefined) patch.objetivo = input.objetivo.trim().slice(0, 500);
@@ -1582,7 +1719,7 @@ function sanitizeMembersList(raw: unknown, exclude?: string): string[] {
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(clean);
-    if (result.length >= 30) break;
+    if (result.length >= 1000) break;
   }
   return result;
 }
@@ -2161,7 +2298,28 @@ async function verifySessionToken(
     .from(auditSessions)
     .where(and(eq(auditSessions.id, sessionId), eq(auditSessions.workspaceId, workspaceId)))
     .limit(1);
-  if (!session || !tokensMatch(session.shareToken, cleanToken)) {
+  if (!session) {
+    throw new AppHttpError(403, 'Link de auditoria inválido ou não autorizado.');
+  }
+
+  let authorized = tokensMatch(session.shareToken, cleanToken);
+  if (!authorized && session.commissionId) {
+    const [comm] = await db
+      .select({ shareToken: commissions.shareToken })
+      .from(commissions)
+      .where(
+        and(
+          eq(commissions.id, session.commissionId),
+          eq(commissions.workspaceId, workspaceId),
+        ),
+      )
+      .limit(1);
+    if (comm && tokensMatch(comm.shareToken, cleanToken)) {
+      authorized = true;
+    }
+  }
+
+  if (!authorized) {
     throw new AppHttpError(403, 'Link de auditoria inválido ou não autorizado.');
   }
   if (requireOpen && session.status === 'encerrada') {
@@ -3325,3 +3483,279 @@ export async function publicCreateActivityReport(params: {
     throw new AppHttpError(500, 'Erro ao enviar relatório de atividades.', { cause: error });
   }
 }
+
+async function verifyCommissionToken(
+  workspaceId: string,
+  commissionId: string,
+  token: string,
+) {
+  await ensureSchemaInitialized();
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) {
+    throw new AppHttpError(403, 'Token da comissão ausente.');
+  }
+  const [comm] = await db
+    .select()
+    .from(commissions)
+    .where(and(eq(commissions.id, commissionId), eq(commissions.workspaceId, workspaceId)))
+    .limit(1);
+  if (!comm || !tokensMatch(comm.shareToken, cleanToken)) {
+    throw new AppHttpError(403, 'Link da comissão inválido ou não autorizado.');
+  }
+  return comm;
+}
+
+export async function getPublicCommissionBootstrap(params: {
+  workspaceId: string;
+  commissionId: string;
+  token: string;
+}) {
+  try {
+    const comm = await verifyCommissionToken(
+      params.workspaceId,
+      params.commissionId,
+      params.token,
+    );
+    const [ws] = await db
+      .select({ id: workspaces.id, name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, params.workspaceId))
+      .limit(1);
+    if (!ws) throw new AppHttpError(404, 'Base patrimonial não encontrada.');
+
+    const [sectorRows, srvRows, locationBuckets, sessionRows, allChecksRows] = await Promise.all([
+      db
+        .select()
+        .from(sectors)
+        .where(eq(sectors.workspaceId, params.workspaceId))
+        .orderBy(asc(sectors.nome)),
+      db
+        .select({
+          id: servidores.id,
+          matricula: servidores.matricula,
+          nome: servidores.nome,
+          qra: servidores.qra,
+          unidade: servidores.unidade,
+          createdBy: servidores.createdBy,
+        })
+        .from(servidores)
+        .where(eq(servidores.workspaceId, params.workspaceId))
+        .orderBy(asc(servidores.nome)),
+      db
+        .select({
+          setorId: sql<string>`coalesce(${assets.setorId}, '')`,
+          setor: assets.setor,
+          localizacaoFisica: sql<string>`coalesce(${assets.localizacaoFisica}, '')`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(assets)
+        .where(eq(assets.workspaceId, params.workspaceId))
+        .groupBy(assets.setorId, assets.setor, assets.localizacaoFisica),
+      db
+        .select()
+        .from(auditSessions)
+        .where(
+          and(
+            eq(auditSessions.workspaceId, params.workspaceId),
+            eq(auditSessions.commissionId, comm.id),
+          ),
+        )
+        .orderBy(desc(auditSessions.updatedAt)),
+      db
+        .select()
+        .from(auditChecks)
+        .where(eq(auditChecks.workspaceId, params.workspaceId))
+        .orderBy(desc(auditChecks.checkedAt)),
+    ]);
+
+    const checksBySession: Record<string, typeof allChecksRows> = {};
+    for (const chk of allChecksRows) {
+      if (!checksBySession[chk.sessionId]) checksBySession[chk.sessionId] = [];
+      checksBySession[chk.sessionId].push(chk);
+    }
+
+    return {
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      commission: {
+        ...comm,
+        shareToken: '',
+        presidenteNome: normalizeServidorNome(comm.presidenteNome),
+        membrosNomes: Array.isArray(comm.membrosNomes)
+          ? comm.membrosNomes.map((m) => normalizeServidorNome(m))
+          : [],
+      },
+      sectors: sectorRows.map((s) => ({ ...s, qrToken: '' })),
+      servidores: srvRows.map((s) => ({
+        ...s,
+        nome: normalizeServidorNome(s.nome),
+        qra: normalizeServidorQra(s.qra),
+      })),
+      assetLocationBuckets: locationBuckets,
+      auditSessions: sessionRows.map((s) => ({ ...s, shareToken: '' })),
+      checksBySession,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('getPublicCommissionBootstrap failed:', error);
+    throw new AppHttpError(500, 'Erro ao carregar portal da comissão.', { cause: error });
+  }
+}
+
+async function openCommissionSectorAuditInternal(params: {
+  workspaceId: string;
+  commission: typeof commissions.$inferSelect;
+  sectorId: string;
+  responsavelNome: string;
+  actorUid: string;
+}) {
+  const { workspaceId, commission, sectorId, responsavelNome, actorUid } = params;
+  const [sec] = await db
+    .select()
+    .from(sectors)
+    .where(and(eq(sectors.id, sectorId), eq(sectors.workspaceId, workspaceId)))
+    .limit(1);
+  if (!sec) {
+    throw new AppHttpError(404, 'Setor não encontrado.');
+  }
+
+  const cleanResp = normalizeServidorNome(responsavelNome || commission.presidenteNome || 'Comissão').slice(
+    0,
+    120,
+  );
+
+  // Find existing session for this commission + sector (prefer active, fallback most recent)
+  const existingSessions = await db
+    .select()
+    .from(auditSessions)
+    .where(
+      and(
+        eq(auditSessions.workspaceId, workspaceId),
+        eq(auditSessions.commissionId, commission.id),
+        or(eq(auditSessions.setorId, sec.id), ilike(auditSessions.setorNome, sec.nome)),
+      ),
+    )
+    .orderBy(desc(auditSessions.updatedAt));
+
+  let session =
+    existingSessions.find((s) => s.status === 'ativa') || existingSessions[0] || null;
+
+  if (!session) {
+    const [created] = await db
+      .insert(auditSessions)
+      .values({
+        id: makeId('aud'),
+        workspaceId,
+        titulo: `Auditoria — ${sec.nome}`.slice(0, 160),
+        commissionId: commission.id,
+        commissionNome: commission.nome.slice(0, 160),
+        setorId: sec.id,
+        setorNome: sec.nome.slice(0, 120),
+        responsavelEquipe: cleanResp,
+        integrantesNomes: [],
+        shareToken: makeToken(24),
+        status: 'ativa',
+        createdBy: actorUid,
+      })
+      .returning();
+    session = created;
+  }
+
+  const [assetRows, checkRows, untaggedRows] = await Promise.all([
+    db
+      .select()
+      .from(assets)
+      .where(
+        and(
+          eq(assets.workspaceId, workspaceId),
+          or(eq(assets.setorId, sec.id), ilike(assets.setor, sec.nome)),
+        ),
+      )
+      .orderBy(asc(assets.tombo)),
+    db
+      .select()
+      .from(auditChecks)
+      .where(and(eq(auditChecks.workspaceId, workspaceId), eq(auditChecks.sessionId, session.id)))
+      .orderBy(desc(auditChecks.checkedAt)),
+    db
+      .select()
+      .from(untaggedAssets)
+      .where(and(eq(untaggedAssets.workspaceId, workspaceId), eq(untaggedAssets.sessionId, session.id)))
+      .orderBy(desc(untaggedAssets.createdAt)),
+  ]);
+
+  return {
+    session,
+    sector: sec,
+    assets: assetRows,
+    checks: checkRows,
+    untaggedAssets: untaggedRows,
+  };
+}
+
+export async function openCommissionSectorAudit(params: {
+  workspaceId: string;
+  uid: string;
+  commissionId: string;
+  sectorId: string;
+  responsavelNome: string;
+}) {
+  try {
+    await assertWorkspaceAccess(params.workspaceId, params.uid, false);
+    const [comm] = await db
+      .select()
+      .from(commissions)
+      .where(
+        and(eq(commissions.id, params.commissionId), eq(commissions.workspaceId, params.workspaceId)),
+      )
+      .limit(1);
+    if (!comm) throw new AppHttpError(404, 'Comissão não encontrada.');
+
+    return await openCommissionSectorAuditInternal({
+      workspaceId: params.workspaceId,
+      commission: comm,
+      sectorId: params.sectorId,
+      responsavelNome: params.responsavelNome,
+      actorUid: params.uid,
+    });
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('openCommissionSectorAudit failed:', error);
+    throw new AppHttpError(500, 'Erro ao abrir auditoria do setor.', { cause: error });
+  }
+}
+
+export async function publicOpenCommissionSectorAudit(params: {
+  workspaceId: string;
+  commissionId: string;
+  sectorId: string;
+  token: string;
+  responsavelNome: string;
+}) {
+  try {
+    const comm = await verifyCommissionToken(
+      params.workspaceId,
+      params.commissionId,
+      params.token,
+    );
+    const res = await openCommissionSectorAuditInternal({
+      workspaceId: params.workspaceId,
+      commission: comm,
+      sectorId: params.sectorId,
+      responsavelNome: params.responsavelNome,
+      actorUid: 'link-publico',
+    });
+    return {
+      session: { ...res.session, shareToken: '' },
+      sector: { ...res.sector, qrToken: '' },
+      assets: res.assets,
+      checks: res.checks,
+      untaggedAssets: res.untaggedAssets,
+    };
+  } catch (error) {
+    if (error instanceof AppHttpError) throw error;
+    console.error('publicOpenCommissionSectorAudit failed:', error);
+    throw new AppHttpError(500, 'Erro ao iniciar auditoria do setor pelo link.', { cause: error });
+  }
+}
+

@@ -3,14 +3,15 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BarChart3,
   Building2,
+  Calendar,
   ClipboardCheck,
-  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   LogOut,
   MapPin,
   Menu,
   Package,
+  Radio,
   Shield,
   Users,
   X,
@@ -18,6 +19,7 @@ import {
 import brasaoCearaImg from './assets/images/brasao_governo_ceara.png';
 import brasaoPoliciaPenalImg from './assets/images/brasao_policia_penal_ceara.png';
 import { AssetsView } from './components/AssetsView';
+import { CommissionPortalView } from './components/CommissionPortalView';
 import { CommissionsView } from './components/CommissionsView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -28,7 +30,11 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { SectorsView } from './components/SectorsView';
 import { ServidoresView } from './components/ServidoresView';
-import { api, type PublicAuditBootstrapResponse } from './lib/api';
+import {
+  api,
+  type PublicAuditBootstrapResponse,
+  type PublicCommissionBootstrapResponse,
+} from './lib/api';
 import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
 import { ensureUserWorkspace, joinWorkspaceViaLink, seedInitialDemoData } from './lib/workspace';
 import {
@@ -46,16 +52,20 @@ import {
 
 type NavTab =
   | 'painel'
-  | 'comissoes'
   | 'patrimonio'
   | 'setores'
   | 'servidores'
+  | 'comissoes'
+  | 'cronograma'
+  | 'auditoria'
+  | 'relatorios_campo'
   | 'relatorios_consolidado'
   | 'relatorios_local'
   | 'relatorios_comissao';
 
 interface UrlDeepLink {
   workspaceId: string | null;
+  commissionId: string | null;
   auditId: string | null;
   sectorId: string | null;
   token: string | null;
@@ -65,6 +75,7 @@ function readUrlParams(): UrlDeepLink {
   const sp = new URLSearchParams(window.location.search);
   return {
     workspaceId: sp.get('w'),
+    commissionId: sp.get('comissao'),
     auditId: sp.get('audit'),
     sectorId: sp.get('setor'),
     token: sp.get('token'),
@@ -131,14 +142,14 @@ function MainApp() {
   const [workspaceRetryTick, setWorkspaceRetryTick] = useState(0);
 
   const [activeTab, setActiveTab] = useState<NavTab>('painel');
-  const [commissionsSubTab, setCommissionsSubTab] = useState<'comissao' | 'relatorio' | 'auditoria'>('comissao');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [importModalState, setImportModalState] = useState<{ open: boolean; tab: 'import' | 'export' }>({
     open: false,
     tab: 'import',
   });
 
-  // Field / Mobile Audit Override State
+  // Field / Commission Portal Override State
+  const [portalCommissionId, setPortalCommissionId] = useState<string | null>(null);
   const [fieldView, setFieldView] = useState<{
     mode: 'audit' | 'sector';
     auditId?: string;
@@ -165,11 +176,13 @@ function MainApp() {
   const hasPublicLink = Boolean(
     publicLinkParams.workspaceId &&
       publicLinkParams.token &&
-      (publicLinkParams.auditId || publicLinkParams.sectorId),
+      (publicLinkParams.commissionId || publicLinkParams.auditId || publicLinkParams.sectorId),
   );
   const [publicLoading, setPublicLoading] = useState(false);
   const [publicError, setPublicError] = useState<string | null>(null);
   const [publicData, setPublicData] = useState<PublicAuditBootstrapResponse | null>(null);
+  const [publicCommissionData, setPublicCommissionData] =
+    useState<PublicCommissionBootstrapResponse | null>(null);
   const [forceLoginScreen, setForceLoginScreen] = useState(false);
   const [publicRetryTick, setPublicRetryTick] = useState(0);
 
@@ -185,7 +198,7 @@ function MainApp() {
     return unsub;
   }, []);
 
-  // 1b. Load public audit link in incognito / unauthenticated mode
+  // 1b. Load public commission/audit link in incognito / unauthenticated mode
   useEffect(() => {
     if (!authReady || user || !hasPublicLink || forceLoginScreen) {
       return;
@@ -196,21 +209,34 @@ function MainApp() {
       setPublicLoading(true);
       setPublicError(null);
       try {
-        const res = await api.getPublicAuditBootstrap({
-          workspaceId: publicLinkParams.workspaceId,
-          auditId: publicLinkParams.auditId,
-          sectorId: publicLinkParams.sectorId,
-          token: publicLinkParams.token,
-        });
-        if (!cancelled) {
-          setPublicData(res);
+        if (publicLinkParams.commissionId) {
+          const commRes = await api.getPublicCommissionBootstrap({
+            workspaceId: publicLinkParams.workspaceId,
+            commissionId: publicLinkParams.commissionId,
+            token: publicLinkParams.token,
+          });
+          if (!cancelled) {
+            setPublicCommissionData(commRes);
+            setPublicData(null);
+          }
+        } else {
+          const res = await api.getPublicAuditBootstrap({
+            workspaceId: publicLinkParams.workspaceId,
+            auditId: publicLinkParams.auditId,
+            sectorId: publicLinkParams.sectorId,
+            token: publicLinkParams.token,
+          });
+          if (!cancelled) {
+            setPublicData(res);
+            setPublicCommissionData(null);
+          }
         }
       } catch (err) {
         if (!cancelled) {
           setPublicError(
             err instanceof Error
               ? err.message
-              : 'Não foi possível abrir o link de auditoria.',
+              : 'Não foi possível abrir o link da comissão.',
           );
         }
       } finally {
@@ -250,21 +276,30 @@ function MainApp() {
       setWorkspaceLoading(true);
       setWorkspaceError(null);
       try {
-        if (params.workspaceId && params.token && (params.auditId || params.sectorId)) {
+        if (
+          params.workspaceId &&
+          params.token &&
+          (params.commissionId || params.auditId || params.sectorId)
+        ) {
           const joined = await joinWorkspaceViaLink({
             workspaceId: params.workspaceId,
             inviteToken: params.token,
+            commissionId: params.commissionId,
             auditId: params.auditId,
             sectorId: params.sectorId,
           });
           if (!cancelled) {
             setWorkspaceId(joined.workspaceId);
             setRole(joined.role);
-            setFieldView(
-              params.auditId
-                ? { mode: 'audit', auditId: params.auditId }
-                : { mode: 'sector', sectorId: params.sectorId || undefined },
-            );
+            if (params.commissionId) {
+              setPortalCommissionId(params.commissionId);
+            } else {
+              setFieldView(
+                params.auditId
+                  ? { mode: 'audit', auditId: params.auditId }
+                  : { mode: 'sector', sectorId: params.sectorId || undefined },
+              );
+            }
           }
         } else {
           const ws = await ensureUserWorkspace();
@@ -401,10 +436,21 @@ function MainApp() {
     [fieldView, sectors],
   );
 
-  // Loading Screen (authenticated or public audit link)
+  const activePortalCommission = useMemo(
+    () => (portalCommissionId ? commissions.find((c) => c.id === portalCommissionId) || null : null),
+    [portalCommissionId, commissions],
+  );
+
+  // Loading Screen (authenticated or public link)
   if (
     !authReady ||
-    (!user && hasPublicLink && !forceLoginScreen && publicLoading && !publicData && !publicError) ||
+    (!user &&
+      hasPublicLink &&
+      !forceLoginScreen &&
+      publicLoading &&
+      !publicData &&
+      !publicCommissionData &&
+      !publicError) ||
     (user && workspaceLoading && (!workspaceId || (sectors.length === 0 && totalAssetsCount === 0 && !workspaceError)))
   ) {
     return (
@@ -418,7 +464,14 @@ function MainApp() {
   }
 
   // Public (incognito / unauthenticated) share-link error screen
-  if (!user && hasPublicLink && !forceLoginScreen && publicError && !publicData) {
+  if (
+    !user &&
+    hasPublicLink &&
+    !forceLoginScreen &&
+    publicError &&
+    !publicData &&
+    !publicCommissionData
+  ) {
     return (
       <div className="min-h-screen bg-[#F4F9F6] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4">
@@ -445,7 +498,29 @@ function MainApp() {
     );
   }
 
-  // Public (incognito / unauthenticated) Field Audit / Sector QR View
+  // Public (incognito / unauthenticated) Commission Unique-Link Portal
+  if (!user && hasPublicLink && !forceLoginScreen && publicCommissionData && publicLinkParams.token) {
+    return (
+      <>
+        <CommissionPortalView
+          workspaceId={publicCommissionData.workspaceId}
+          workspaceName={publicCommissionData.workspaceName}
+          commission={publicCommissionData.commission}
+          sectors={publicCommissionData.sectors}
+          servidores={publicCommissionData.servidores}
+          assetLocationBuckets={publicCommissionData.assetLocationBuckets}
+          auditSessions={publicCommissionData.auditSessions}
+          checksBySession={publicCommissionData.checksBySession}
+          publicToken={publicLinkParams.token}
+          canWrite={true}
+          onSignInRequest={() => setForceLoginScreen(true)}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  // Public (incognito / unauthenticated) Legacy Field Audit / Sector QR View
   if (!user && hasPublicLink && !forceLoginScreen && publicData && publicLinkParams.token) {
     return (
       <>
@@ -534,6 +609,61 @@ function MainApp() {
     );
   }
 
+  // Authenticated Commission Unique-Link Portal
+  if (activePortalCommission) {
+    return (
+      <>
+        <CommissionPortalView
+          workspaceId={workspaceId}
+          workspaceName={workspaceName}
+          commission={activePortalCommission}
+          sectors={sectors}
+          servidores={servidores}
+          assetLocationBuckets={assetLocationBuckets}
+          auditSessions={auditSessions}
+          checksBySession={checksBySession}
+          canWrite={role === 'admin' || role === 'comissao'}
+          defaultUserName={user.displayName || user.email || ''}
+          onSectorUpdated={(updated) => {
+            setSectors((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+          }}
+          onAuditSessionCreated={(created) => {
+            setAuditSessions((prev) => {
+              const exists = prev.some((s) => s.id === created.id);
+              return exists ? prev.map((s) => (s.id === created.id ? created : s)) : [created, ...prev];
+            });
+          }}
+          onAuditSessionUpdated={(updated) => {
+            setAuditSessions((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+          }}
+          onCheckSaved={(sessionId, chk) => {
+            setChecksBySession((prev) => {
+              const existing = prev[sessionId] || [];
+              const filtered = existing.filter((c) => c.id !== chk.id && c.assetId !== chk.assetId);
+              return { ...prev, [sessionId]: [chk, ...filtered] };
+            });
+          }}
+          onCheckDeleted={(sessionId, assetId) => {
+            setChecksBySession((prev) => {
+              const existing = prev[sessionId] || [];
+              return { ...prev, [sessionId]: existing.filter((c) => c.assetId !== assetId) };
+            });
+          }}
+          onReportCreated={(created) => {
+            setActivityReports((prev) => [created, ...prev]);
+          }}
+          onBackToDesktop={() => {
+            setPortalCommissionId(null);
+            if (window.location.search) {
+              window.history.replaceState({}, '', '/');
+            }
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   // Mobile Field Audit / Sector QR View
   if (fieldView) {
     return (
@@ -579,8 +709,7 @@ function MainApp() {
           }}
           onOpenReportsTab={() => {
             setFieldView(null);
-            setCommissionsSubTab('relatorio');
-            setActiveTab('comissoes');
+            setActiveTab('relatorios_campo');
             if (window.location.search) {
               window.history.replaceState({}, '', '/');
             }
@@ -599,15 +728,20 @@ function MainApp() {
 
   const navGroups: { label: string; items: { id: NavTab; label: string; icon: React.ReactNode }[] }[] = [
     {
-      label: 'Operacional',
-      items: [{ id: 'comissoes', label: 'Comissões', icon: <ClipboardCheck className="w-4 h-4" /> }],
-    },
-    {
-      label: 'Cadastro',
+      label: 'Cadastros Base',
       items: [
         { id: 'patrimonio', label: 'Patrimônio', icon: <Package className="w-4 h-4" /> },
         { id: 'setores', label: 'Setores', icon: <Building2 className="w-4 h-4" /> },
         { id: 'servidores', label: 'Servidores', icon: <Users className="w-4 h-4" /> },
+      ],
+    },
+    {
+      label: 'Gestão da Comissão',
+      items: [
+        { id: 'comissoes', label: 'Comissões e Link Único', icon: <ClipboardCheck className="w-4 h-4" /> },
+        { id: 'cronograma', label: 'Cronograma', icon: <Calendar className="w-4 h-4" /> },
+        { id: 'auditoria', label: 'Auditoria ao Vivo', icon: <Radio className="w-4 h-4" /> },
+        { id: 'relatorios_campo', label: 'Relatórios de Campo', icon: <FileText className="w-4 h-4" /> },
       ],
     },
     {
@@ -621,11 +755,14 @@ function MainApp() {
   ];
 
   const tabTitles: Record<NavTab, string> = {
-    painel: 'Painel Geral',
-    comissoes: 'Comissões e Auditoria',
+    painel: 'Painel do Gestor',
     patrimonio: 'Cadastro de Patrimônio',
     setores: 'Setores',
     servidores: 'Cadastro de Servidores',
+    comissoes: 'Comissões e Link Único',
+    cronograma: 'Cronograma de Atividades',
+    auditoria: 'Auditoria ao Vivo',
+    relatorios_campo: 'Relatórios de Campo',
     relatorios_consolidado: 'Relatório Consolidado',
     relatorios_local: 'Relatório por Local',
     relatorios_comissao: 'Relatório de Atividades da Comissão',
@@ -646,7 +783,7 @@ function MainApp() {
         }`}
       >
         <LayoutDashboard className="w-4 h-4" />
-        <span>Painel Geral</span>
+        <span>Painel do Gestor</span>
       </button>
 
       {navGroups.map((group) => (
@@ -785,28 +922,26 @@ function MainApp() {
 
           <div className="flex items-center gap-3 shrink-0">
             <PWAInstallButton />
-            <button
-              type="button"
-              onClick={() => setImportModalState({ open: true, tab: 'import' })}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Importar / Exportar
-            </button>
           </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {activeTab === 'painel' && (
             <DashboardView
+              commissions={commissions}
+              sectors={sectors}
+              servidores={servidores}
+              assetLocationBuckets={assetLocationBuckets}
+              auditSessions={auditSessions}
+              checksBySession={checksBySession}
+              activityReports={activityReports}
               totalAssetsCount={totalAssetsCount}
-              sectorsCount={sectors.length}
-              servidoresCount={servidores.length}
-              activeCommissionsCount={commissions.filter((c) => c.status === 'ativa').length}
               seededDemo={seededDemo}
               seeding={seeding}
               onSeedDemo={handleSeedDemo}
               onOpenImportExport={(tab) => setImportModalState({ open: true, tab })}
+              onNavigateToTab={(tab) => setActiveTab(tab)}
+              onOpenCommissionPortal={(comm) => setPortalCommissionId(comm.id)}
             />
           )}
 
@@ -853,6 +988,7 @@ function MainApp() {
               servidores={servidores}
               sectors={sectors}
               onServidorCreated={(created) => setServidores((prev) => [...prev, created])}
+              onServidoresImported={(created) => setServidores((prev) => [...prev, ...created])}
               onServidorUpdated={(updated) =>
                 setServidores((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
               }
@@ -860,7 +996,10 @@ function MainApp() {
             />
           )}
 
-          {activeTab === 'comissoes' && (
+          {(activeTab === 'comissoes' ||
+            activeTab === 'cronograma' ||
+            activeTab === 'auditoria' ||
+            activeTab === 'relatorios_campo') && (
             <CommissionsView
               workspaceId={workspaceId}
               role={role}
@@ -870,7 +1009,16 @@ function MainApp() {
               schedules={schedules}
               activityReports={activityReports}
               auditSessions={auditSessions}
-              initialSubTab={commissionsSubTab}
+              initialSubTab={
+                activeTab === 'cronograma'
+                  ? 'cronograma'
+                  : activeTab === 'auditoria'
+                    ? 'auditoria'
+                    : activeTab === 'relatorios_campo'
+                      ? 'relatorio'
+                      : 'comissao'
+              }
+              onOpenCommissionPortal={(comm) => setPortalCommissionId(comm.id)}
               onOpenAuditMobile={(session) =>
                 setFieldView({ mode: 'audit', auditId: session.id })
               }

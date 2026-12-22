@@ -4,6 +4,8 @@ import {
   ESTADOS_BEM,
   EstadoBem,
   LIMITS,
+  normalizeServidorNome,
+  normalizeServidorQra,
   STATUS_BEM,
   StatusBem,
 } from '../types';
@@ -278,3 +280,251 @@ export function downloadTemplateSpreadsheet(format: 'xlsx' | 'csv'): void {
     exportAssetsToCSV(sample, 'modelo_importacao_patrimonio.csv');
   }
 }
+
+export interface ServidorRowInput {
+  sourceFile: string;
+  rowNumber: number;
+  matricula: string;
+  nome: string;
+  qra: string;
+  telefone: string;
+  unidade: string;
+}
+
+export const SERVIDOR_COLUMNS_HEADERS = [
+  'matricula',
+  'nome',
+  'qra',
+  'telefone',
+  'unidade',
+] as const;
+
+function decodeCsvBytes(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    text = new TextDecoder('windows-1252').decode(bytes);
+  }
+  return text.replace(/^\uFEFF/, '');
+}
+
+function detectCsvDelimiter(firstLine: string): string {
+  let inQuotes = false;
+  let semicolons = 0;
+  let commas = 0;
+  let tabs = 0;
+
+  for (let i = 0; i < firstLine.length; i += 1) {
+    const ch = firstLine[i];
+    if (ch === '"') {
+      if (inQuotes && firstLine[i + 1] === '"') {
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes) {
+      if (ch === ';') semicolons += 1;
+      else if (ch === ',') commas += 1;
+      else if (ch === '\t') tabs += 1;
+    }
+  }
+
+  if (tabs > semicolons && tabs > commas) return '\t';
+  if (semicolons >= commas) return ';';
+  return ',';
+}
+
+function parseCsvRows(text: string): string[][] {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const firstNewline = normalized.indexOf('\n');
+  const headerSample = firstNewline === -1 ? normalized : normalized.slice(0, firstNewline);
+  const delimiter = detectCsvDelimiter(headerSample);
+
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentField);
+      currentField = '';
+    } else if (ch === '\n') {
+      currentRow.push(currentField);
+      rows.push(currentRow);
+      currentRow = [];
+      currentField = '';
+    } else {
+      currentField += ch;
+    }
+  }
+
+  if (currentField.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentField);
+    rows.push(currentRow);
+  }
+
+  return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
+}
+
+export async function parseServidoresCsvFile(file: File): Promise<{
+  rows: ServidorRowInput[];
+  warnings: string[];
+}> {
+  const buffer = await file.arrayBuffer();
+  const text = decodeCsvBytes(buffer);
+  const matrix = parseCsvRows(text);
+
+  if (matrix.length === 0) {
+    return { rows: [], warnings: [`${file.name}: arquivo CSV vazio.`] };
+  }
+
+  const headers = matrix[0].map((h) => h.trim());
+  const dataRows = matrix.slice(1);
+  if (dataRows.length === 0) {
+    return { rows: [], warnings: [`${file.name}: nenhuma linha de dados encontrada após o cabeçalho.`] };
+  }
+
+  const warnings: string[] = [];
+  const parsed: ServidorRowInput[] = [];
+
+  dataRows.forEach((cells, index) => {
+    const rowNumber = index + 2;
+    const rowObj: Record<string, unknown> = {};
+    headers.forEach((header, colIdx) => {
+      if (header) {
+        rowObj[header] = cells[colIdx] ?? '';
+      }
+    });
+
+    const matricula = String(
+      findColumnValue(rowObj, [
+        'matricula',
+        'mat',
+        'registro',
+        'codigo',
+        'cod',
+        'id',
+        'funcional',
+        'n matricula',
+        'numero matricula',
+      ]),
+    )
+      .trim()
+      .slice(0, 40);
+
+    const rawNome = String(
+      findColumnValue(rowObj, [
+        'nome',
+        'nome completo',
+        'servidor',
+        'nome servidor',
+        'nome do servidor',
+        'funcionario',
+        'colaborador',
+      ]),
+    ).trim();
+    const nome = normalizeServidorNome(rawNome).slice(0, LIMITS.NAME_MAX);
+
+    const qra = normalizeServidorQra(
+      String(
+        findColumnValue(rowObj, [
+          'qra',
+          'sigla',
+          'nome de guerra',
+          'guerra',
+          'apelido',
+          'abrev',
+          'abreviacao',
+        ]),
+      ),
+    ).slice(0, 60);
+
+    const telefone = String(
+      findColumnValue(rowObj, ['telefone', 'fone', 'celular', 'contato', 'tel', 'whatsapp', 'ramal']),
+    )
+      .trim()
+      .slice(0, 40);
+
+    const unidade = String(
+      findColumnValue(rowObj, ['unidade', 'setor', 'lotacao', 'departamento', 'orgao', 'local', 'secao']),
+    )
+      .trim()
+      .slice(0, LIMITS.NAME_MAX);
+
+    if (!matricula && !nome) {
+      warnings.push(`${file.name} (linha ${rowNumber}): ignorada por ausência de matrícula e nome.`);
+      return;
+    }
+
+    if (!matricula) {
+      warnings.push(`${file.name} (linha ${rowNumber}): ignorada pois o campo Matrícula é obrigatório.`);
+      return;
+    }
+
+    if (!nome) {
+      warnings.push(`${file.name} (linha ${rowNumber}): ignorada pois o campo Nome é obrigatório.`);
+      return;
+    }
+
+    parsed.push({
+      sourceFile: file.name,
+      rowNumber,
+      matricula,
+      nome,
+      qra,
+      telefone,
+      unidade,
+    });
+  });
+
+  return { rows: parsed, warnings };
+}
+
+export async function parseServidoresCsvFiles(files: File[]): Promise<{
+  rows: ServidorRowInput[];
+  warnings: string[];
+}> {
+  const results = await Promise.all(files.map((f) => parseServidoresCsvFile(f)));
+  return {
+    rows: results.flatMap((r) => r.rows),
+    warnings: results.flatMap((r) => r.warnings),
+  };
+}
+
+export function downloadServidoresTemplateCSV(
+  filename = 'modelo_importacao_servidores.csv',
+): void {
+  const lines = [
+    SERVIDOR_COLUMNS_HEADERS.join(';'),
+    'MAT-1001;João Silva Santos;SILVA;(61) 99999-0001;Gerência Administrativa',
+    'MAT-1002;Maria Oliveira Costa;OLIVEIRA;(61) 99999-0002;Diretoria de Patrimônio',
+  ];
+  const csv = lines.join('\r\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

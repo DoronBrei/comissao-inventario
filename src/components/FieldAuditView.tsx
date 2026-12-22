@@ -60,6 +60,7 @@ interface FieldAuditViewProps {
   initialUntaggedAssets?: UntaggedAsset[];
   onSignInRequest?: () => void;
   onBackToDesktop: () => void;
+  onBackToPortal?: () => void;
   onAssetUpdated?: (updated: Asset) => void;
   onSectorUpdated?: (updated: Sector) => void;
   onAuditSessionCreated?: (created: AuditSession) => void;
@@ -321,6 +322,7 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
   initialUntaggedAssets,
   onSignInRequest,
   onBackToDesktop,
+  onBackToPortal,
   onAssetUpdated,
   onSectorUpdated,
   onAuditSessionCreated,
@@ -398,7 +400,9 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [startingConference, setStartingConference] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [locationAlert, setLocationAlert] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const locationContainerRef = useRef<HTMLDivElement>(null);
 
   // Untagged asset ("Sem Tombo") form & cross-reference modal state
   const [untaggedDesc, setUntaggedDesc] = useState('');
@@ -637,10 +641,13 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
           if (outcome !== 'pendente') return false;
         }
       }
-      if (localFilter === '__sem_local__') {
-        if (loc) return false;
-      } else if (localFilter !== 'todos') {
-        if (loc.toLowerCase() !== localFilter.toLowerCase()) return false;
+      // Ao digitar um tombo ou termo de pesquisa, buscar em TODO o setor (ignorando filtro de local)
+      if (!q) {
+        if (localFilter === '__sem_local__') {
+          if (loc) return false;
+        } else if (localFilter !== 'todos') {
+          if (loc.toLowerCase() !== localFilter.toLowerCase()) return false;
+        }
       }
       if (!q) return true;
       return (
@@ -939,6 +946,16 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
     }
   };
 
+  const requireWorkLocation = (): boolean => {
+    if (activeWorkLocation.trim()) return true;
+    const msg =
+      'Selecione um local existente ou crie uma nova sublocalização (sala/subsetor) antes de iniciar a auditoria.';
+    setLocationAlert(msg);
+    setActionError(msg);
+    locationContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return false;
+  };
+
   const handleCreateUntagged = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSession || isClosed) return;
@@ -947,12 +964,19 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
       setActionError('Descreva o bem sem tombo encontrado.');
       return;
     }
+    const chosenLoc = (untaggedLocal || activeWorkLocation).trim().slice(0, LIMITS.LOCALIZACAO_MAX);
+    if (!chosenLoc) {
+      setActionError(
+        'Selecione ou crie a sublocalização (local/sala) onde o bem sem tombo foi encontrado.',
+      );
+      return;
+    }
     setSavingUntagged(true);
     setActionError(null);
     try {
       const payload = {
         descricao: desc.slice(0, LIMITS.DESC_MAX),
-        localizacaoFisica: (untaggedLocal || activeWorkLocation).trim().slice(0, LIMITS.LOCALIZACAO_MAX),
+        localizacaoFisica: chosenLoc,
         estadoBem: untaggedEstado,
         statusBem: untaggedStatus,
         observacao: untaggedObs.trim().slice(0, LIMITS.OBSERVACAO_MAX),
@@ -1054,6 +1078,7 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
 
   const handleToggleOutcome = (asset: Asset, clicked: AuditOutcome) => {
     if (!activeSession || isClosed) return;
+    if (!requireWorkLocation()) return;
     const { resultado } = getItemValues(asset);
     if (resultado === clicked) {
       void clearCheck(asset);
@@ -1266,7 +1291,17 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
     <div className="min-h-screen bg-[#F4F9F6] pb-28">
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#C3E3CF] px-3 sm:px-5 flex items-center justify-between gap-2">
-        {isPublicMode ? (
+        {onBackToPortal ? (
+          <button
+            type="button"
+            onClick={onBackToPortal}
+            className="min-h-[38px] px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] hover:bg-[#D8EFE1] transition-colors cursor-pointer shrink-0"
+            title="Voltar para escolha de setor"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Trocar Setor</span>
+          </button>
+        ) : isPublicMode ? (
           <button
             type="button"
             onClick={onSignInRequest}
@@ -1296,16 +1331,29 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
               ? isClosed
                 ? 'Conferência encerrada'
                 : isPublicMode
-                  ? 'Link público de auditoria ativa'
+                  ? 'Auditoria in loco ativa'
                   : 'Conferência in loco ativa'
               : `${stats.total} bens listados`}
           </p>
         </div>
 
-        <div className="shrink-0 font-mono-tabular text-xs font-bold text-[#006E3A] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg px-2.5 py-1">
-          {effectiveMode === 'audit'
-            ? `${totalChecked + stats.naoLocalizados}/${stats.total}`
-            : stats.total}
+        <div className="flex items-center gap-2 shrink-0">
+          {onBackToPortal && isPublicMode && onSignInRequest && (
+            <button
+              type="button"
+              onClick={onSignInRequest}
+              className="min-h-[34px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 cursor-pointer"
+              title="Entrar com Conta Google"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Entrar</span>
+            </button>
+          )}
+          <div className="font-mono-tabular text-xs font-bold text-[#006E3A] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg px-2.5 py-1">
+            {effectiveMode === 'audit'
+              ? `${totalChecked + stats.naoLocalizados}/${stats.total}`
+              : stats.total}
+          </div>
         </div>
       </header>
 
@@ -1538,10 +1586,19 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
+              <div
+                ref={locationContainerRef}
+                className={`rounded-lg transition-all ${
+                  locationAlert
+                    ? 'p-2.5 -m-2.5 bg-red-50/70 ring-2 ring-red-300'
+                    : !activeWorkLocation.trim()
+                      ? 'p-2.5 -m-2.5 bg-amber-50/60 ring-1 ring-amber-300'
+                      : ''
+                }`}
+              >
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1">
                   <MapPin className="w-3.5 h-3.5 text-[#006E3A]" />
-                  Local Atual (preenche automaticamente ao marcar)
+                  Sublocalização / Local de Conferência *
                 </label>
                 <LocationPicker
                   value={activeWorkLocation}
@@ -1551,12 +1608,32 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                   placeholder="Selecione ou digite um novo local (ex: Sala do Diretor)"
                   onSelect={(loc, isNew) => {
                     setActiveWorkLocation(loc);
+                    if (loc.trim()) {
+                      setLocationAlert(null);
+                      setActionError((curr) =>
+                        curr && curr.includes('sublocalização') ? null : curr,
+                      );
+                    }
                     if (isNew && loc) {
                       void persistNewLocationToSector(loc);
-                      showTempFeedback(`Local "${loc}" salvo para este setor.`);
+                      showTempFeedback(`Local "${loc}" criado e salvo para este setor.`);
                     }
                   }}
                 />
+                {locationAlert ? (
+                  <p className="mt-1.5 text-[11px] font-semibold text-red-700 flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    {locationAlert}
+                  </p>
+                ) : !activeWorkLocation.trim() ? (
+                  <p className="mt-1.5 text-[11px] font-medium text-amber-800">
+                    Obrigatório: escolha um local cadastrado ou digite o nome e pressione Enter para criar antes de iniciar a conferência.
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-[#006E3A] font-medium">
+                    Sublocalização ativa: {activeWorkLocation}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -1693,25 +1770,32 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
           )}
 
           {/* Fast Tombo Lookup Bar */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder="Buscar por número de tombo (Enter para localizar), descrição ou local..."
-              className="w-full min-h-[44px] pl-10 pr-9 py-2 text-sm bg-slate-50/70 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-[#006E3A]"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label="Limpar busca"
-              >
-                <X className="w-4 h-4" />
-              </button>
+          <div className="space-y-1.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Buscar tombo em todo o setor (Enter para localizar), descrição ou local..."
+                className="w-full min-h-[44px] pl-10 pr-9 py-2 text-sm bg-slate-50/70 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-[#006E3A]"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Limpar busca"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            {search.trim() && localFilter !== 'todos' && (
+              <p className="text-[11px] font-medium text-[#006E3A]">
+                Pesquisa ativa em todo o setor — o filtro por local foi temporariamente ignorado para localizar o tombo em qualquer sala.
+              </p>
             )}
           </div>
         </div>
@@ -1941,13 +2025,14 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                                   {!isClosed && (
                                     <button
                                       type="button"
-                                      onClick={() =>
+                                      onClick={() => {
+                                        if (!requireWorkLocation()) return;
                                         void saveCheck(
                                           asset,
                                           resultado === 'pendente' ? 'conferido' : resultado,
                                           { observacao },
-                                        )
-                                      }
+                                        );
+                                      }}
                                       className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006E3A] rounded-md hover:bg-[#00572E] cursor-pointer"
                                     >
                                       Salvar obs.
@@ -2179,13 +2264,14 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                           {!isClosed && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                if (!requireWorkLocation()) return;
                                 void saveCheck(
                                   asset,
                                   resultado === 'pendente' ? 'conferido' : resultado,
                                   { observacao },
-                                )
-                              }
+                                );
+                              }}
                               className="min-h-[40px] px-3 text-xs font-semibold text-white bg-[#006E3A] rounded-lg cursor-pointer"
                             >
                               Salvar
@@ -2227,7 +2313,7 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                 ? defaultUserName
                 : ''
             }
-            canWrite={canWrite}
+            canWrite={isPublicMode || canWrite}
             publicToken={publicToken}
             onCheckUpdated={(updatedCheck, updatedAsset, updatedSector) => {
               setChecksMap((prev) => {
@@ -2515,6 +2601,15 @@ export const FieldAuditView: React.FC<FieldAuditViewProps> = ({
                   >
                     Voltar à Conferência
                   </button>
+                  {onBackToPortal && (
+                    <button
+                      type="button"
+                      onClick={onBackToPortal}
+                      className="px-4 py-2 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer"
+                    >
+                      Escolher Outro Setor
+                    </button>
+                  )}
                   {!isPublicMode && onOpenReportsTab && (
                     <button
                       type="button"

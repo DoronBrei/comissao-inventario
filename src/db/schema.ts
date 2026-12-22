@@ -152,6 +152,7 @@ export const commissions = pgTable(
     dataFim: text('data_fim').default(''),
     objetivo: text('objetivo').default(''),
     status: text('status').notNull().default('ativa'),
+    shareToken: text('share_token').default(''),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),

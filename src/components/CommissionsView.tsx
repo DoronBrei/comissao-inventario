@@ -52,6 +52,7 @@ interface CommissionsViewProps {
   activityReports: ActivityReport[];
   auditSessions: AuditSession[];
   onOpenAuditMobile: (session: AuditSession) => void;
+  onOpenCommissionPortal?: (commission: Commission) => void;
   onCommissionCreated?: (created: Commission) => void;
   onCommissionUpdated?: (updated: Commission) => void;
   onCommissionDeleted?: (id: string) => void;
@@ -64,7 +65,7 @@ interface CommissionsViewProps {
   onAuditSessionUpdated?: (updated: AuditSession) => void;
   onServidorCreated?: (created: Servidor) => void;
   onAuditChecksLoaded?: (sessionId: string, checks: AuditCheck[]) => void;
-  initialSubTab?: 'comissao' | 'relatorio' | 'auditoria';
+  initialSubTab?: 'comissao' | 'cronograma' | 'auditoria' | 'relatorio';
 }
 
 interface ExtractedPdfMember {
@@ -107,6 +108,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   activityReports,
   auditSessions,
   onOpenAuditMobile,
+  onOpenCommissionPortal,
   onCommissionCreated,
   onCommissionUpdated,
   onCommissionDeleted,
@@ -121,17 +123,18 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   onAuditChecksLoaded,
   initialSubTab,
 }) => {
-  const [subTab, setSubTab] = useState<'comissao' | 'relatorio' | 'auditoria'>(
+  const [subTab, setSubTab] = useState<'comissao' | 'cronograma' | 'auditoria' | 'relatorio'>(
     initialSubTab || 'comissao',
   );
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [qrAudit, setQrAudit] = useState<AuditSession | null>(null);
+  const [qrCommission, setQrCommission] = useState<Commission | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Live checks monitor for selected audit session
+  const [liveCommFilter, setLiveCommFilter] = useState<string>('todas');
   const [monitoredAuditId, setMonitoredAuditId] = useState<string>('');
   const [liveChecks, setLiveChecks] = useState<AuditCheck[]>([]);
   const [loadingLiveChecks, setLoadingLiveChecks] = useState(false);
@@ -263,6 +266,9 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
   const [commInicio, setCommInicio] = useState(new Date().toISOString().slice(0, 10));
   const [commFim, setCommFim] = useState('');
   const [commObjetivo, setCommObjetivo] = useState('');
+  const [commMemberIds, setCommMemberIds] = useState<string[]>([]);
+  const [commUnlinkedMembers, setCommUnlinkedMembers] = useState<string[]>([]);
+  const [commMemberSearch, setCommMemberSearch] = useState('');
 
   // Inline delete confirm for commissions
   const [confirmDeleteCommId, setConfirmDeleteCommId] = useState<string | null>(null);
@@ -435,6 +441,18 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     );
   }, [servidores, memberSearch]);
 
+  const filteredServidoresForCommModal = useMemo(() => {
+    const q = commMemberSearch.trim().toLowerCase();
+    if (!q) return servidores;
+    return servidores.filter(
+      (s) =>
+        s.nome.toLowerCase().includes(q) ||
+        s.matricula.toLowerCase().includes(q) ||
+        (s.qra || '').toLowerCase().includes(q) ||
+        (s.unidade || '').toLowerCase().includes(q),
+    );
+  }, [servidores, commMemberSearch]);
+
   const findMatchingServidor = (candidate: { nome?: string; matricula?: string }): Servidor | undefined => {
     const matNorm = normalizeMatchText(candidate.matricula);
     if (matNorm) {
@@ -464,6 +482,9 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     setCommInicio(new Date().toISOString().slice(0, 10));
     setCommFim('');
     setCommObjetivo('');
+    setCommMemberIds([]);
+    setCommUnlinkedMembers([]);
+    setCommMemberSearch('');
     setCommModalOpen(true);
   };
 
@@ -479,6 +500,17 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     setCommInicio(comm.dataInicio || '');
     setCommFim(comm.dataFim || '');
     setCommObjetivo(comm.objetivo || '');
+
+    const matchedIds = new Set<string>(comm.membrosIds || []);
+    const unlinked: string[] = [];
+    for (const name of comm.membrosNomes || []) {
+      const srv = findMatchingServidor({ nome: name });
+      if (srv) matchedIds.add(srv.id);
+      else if (name.trim()) unlinked.push(name.trim());
+    }
+    setCommMemberIds(Array.from(matchedIds));
+    setCommUnlinkedMembers(unlinked);
+    setCommMemberSearch('');
     setCommModalOpen(true);
   };
 
@@ -496,12 +528,22 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
       LIMITS.NAME_MAX,
     );
 
+    const selectedMemberNames = commMemberIds
+      .map((id) => servidores.find((s) => s.id === id)?.nome)
+      .filter((n): n is string => Boolean(n));
+    const finalMembrosNomes = Array.from(
+      new Set([...selectedMemberNames, ...commUnlinkedMembers]),
+    ).slice(0, LIMITS.MEMBERS_ARRAY_MAX);
+    const finalMembrosIds = commMemberIds.slice(0, LIMITS.MEMBERS_ARRAY_MAX);
+
     const payload = {
       ano: cleanAno,
       nome: cleanNome,
       portaria: cleanPortaria,
       presidenteNome: cleanPresidenteNome,
       presidenteId: commPresidenteId.slice(0, 128),
+      membrosIds: finalMembrosIds,
+      membrosNomes: finalMembrosNomes,
       dataInicio: commInicio.slice(0, 20),
       dataFim: commFim.slice(0, 20),
       objetivo: commObjetivo.trim().slice(0, LIMITS.OBJECTIVE_MAX),
@@ -513,11 +555,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
         const updated = await api.updateCommission(workspaceId, editingCommId, payload);
         onCommissionUpdated?.(updated);
       } else {
-        const created = await api.createCommission(workspaceId, {
-          ...payload,
-          membrosNomes: [],
-          membrosIds: [],
-        });
+        const created = await api.createCommission(workspaceId, payload);
         onCommissionCreated?.(created);
       }
       setCommModalOpen(false);
@@ -903,18 +941,28 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
     }
   };
 
-  const buildAuditUrl = (session: AuditSession) =>
-    `${window.location.origin}/?w=${encodeURIComponent(workspaceId)}&audit=${encodeURIComponent(session.id)}&token=${encodeURIComponent(session.shareToken)}`;
+  const buildCommissionUrl = (comm: Commission) =>
+    `${window.location.origin}/?w=${encodeURIComponent(workspaceId)}&comissao=${encodeURIComponent(comm.id)}&token=${encodeURIComponent(comm.shareToken || '')}`;
 
-  const copyAuditUrl = async (session: AuditSession) => {
+  const copyCommissionUrl = async (comm: Commission) => {
     try {
-      await navigator.clipboard.writeText(buildAuditUrl(session));
-      setCopiedId(session.id);
+      await navigator.clipboard.writeText(buildCommissionUrl(comm));
+      setCopiedId(comm.id);
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
       // ignore
     }
   };
+
+  const featuredCommission = useMemo(
+    () => commissions.find((c) => c.status === 'ativa') || commissions[0] || null,
+    [commissions],
+  );
+
+  const filteredLiveSessions = useMemo(() => {
+    if (liveCommFilter === 'todas') return auditSessions;
+    return auditSessions.filter((s) => s.commissionId === liveCommFilter);
+  }, [auditSessions, liveCommFilter]);
 
   const selectedPresidenteObj = servidores.find((s) => s.id === commPresidenteId);
 
@@ -946,16 +994,16 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
               subTab === 'comissao' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Comissão & Cronograma
+            Comissões e Link Único
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('relatorio')}
+            onClick={() => setSubTab('cronograma')}
             className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subTab === 'relatorio' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              subTab === 'cronograma' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Relatório de Atividades
+            Cronograma
           </button>
           <button
             type="button"
@@ -964,61 +1012,116 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
               subTab === 'auditoria' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Links de Auditoria em Tempo Real
+            Auditoria ao Vivo
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('relatorio')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'relatorio' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Relatórios de Campo
           </button>
         </div>
 
         {canWrite && (
           <div className="flex items-center gap-2 shrink-0">
             {subTab === 'comissao' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const today = new Date().toISOString().slice(0, 10);
-                    setSchedCommId(commissions[0]?.id || '');
-                    setSchedDataInicio(today);
-                    setSchedDataFim(today);
-                    setSchedModalOpen(true);
-                  }}
-                  disabled={commissions.length === 0}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                >
-                  <Calendar className="w-3.5 h-3.5" />
-                  Nova Etapa
-                </button>
-                <button
-                  type="button"
-                  onClick={openCreateCommission}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Nova Comissão
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={openCreateCommission}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nova Comissão
+              </button>
             )}
 
-            {subTab === 'auditoria' && (
+            {subTab === 'cronograma' && (
               <button
                 type="button"
                 onClick={() => {
-                  setAuditCommId(commissions[0]?.id || '');
-                  setAuditResp(servidores[0]?.nome || '');
-                  setAuditModalOpen(true);
+                  const today = new Date().toISOString().slice(0, 10);
+                  setSchedCommId(commissions[0]?.id || '');
+                  setSchedDataInicio(today);
+                  setSchedDataFim(today);
+                  setSchedModalOpen(true);
                 }}
+                disabled={commissions.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <Calendar className="w-4 h-4" />
+                Nova Etapa
+              </button>
+            )}
+
+            {subTab === 'auditoria' && featuredCommission && onOpenCommissionPortal && (
+              <button
+                type="button"
+                onClick={() => onOpenCommissionPortal(featuredCommission)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] whitespace-nowrap cursor-pointer"
               >
                 <Link2 className="w-4 h-4" />
-                Gerar Link de Auditoria
+                Abrir Portal de Campo
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* TAB 1: Comissão & Cronograma */}
+      {/* TAB 1: Comissões e Link Único */}
       {subTab === 'comissao' && (
         <div className="space-y-6">
+          {/* Destaque do Link Único da Comissão Ativa */}
+          {featuredCommission && (
+            <div className="bg-white border border-[#C3E3CF] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 no-print">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#004222]">
+                  <Link2 className="w-4 h-4 text-[#006E3A] shrink-0" />
+                  <span>Link Único da Comissão — {featuredCommission.nome}</span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Compartilhe este único link com todos os integrantes da comissão. Cada membro se identifica, escolhe o setor, define ou cria a sublocalização e realiza a conferência completa em campo.
+                </p>
+                <p className="text-[11px] font-mono-tabular text-slate-500 truncate pt-0.5">
+                  {buildCommissionUrl(featuredCommission)}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void copyCommissionUrl(featuredCommission)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] whitespace-nowrap cursor-pointer"
+                >
+                  {copiedId === featuredCommission.id ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedId === featuredCommission.id ? 'Link Copiado' : 'Copiar Link Único'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrCommission(featuredCommission)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR Code
+                </button>
+                {onOpenCommissionPortal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCommissionPortal(featuredCommission)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] whitespace-nowrap cursor-pointer"
+                  >
+                    Abrir Portal de Campo
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Comissões Constituídas Table */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -1029,7 +1132,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
             </div>
             {sortedCommissions.length === 0 ? (
               <p className="text-xs text-slate-500 p-8 text-center">
-                Nenhuma comissão cadastrada. Crie uma comissão para organizar membros, cronogramas e auditorias.
+                Nenhuma comissão cadastrada. Crie uma comissão para selecionar os membros e gerar o link único da auditoria.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -1043,7 +1146,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                       <SortableTh label="Membros" sortKey="membrosCount" sortConfig={commSortConfig} onSort={toggleCommSort} className="px-4 py-3" />
                       <SortableTh label="Vigência" sortKey="dataInicio" sortConfig={commSortConfig} onSort={toggleCommSort} className="px-4 py-3" />
                       <SortableTh label="Status" sortKey="status" sortConfig={commSortConfig} onSort={toggleCommSort} className="px-4 py-3" />
-                      <th className="px-4 py-3 text-right whitespace-nowrap">Ações</th>
+                      <th className="px-4 py-3 text-right whitespace-nowrap">Ações e Link Único</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1054,7 +1157,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                           <td className="px-4 py-3 font-mono-tabular font-semibold text-[#004222] whitespace-nowrap">
                             {displayAno}
                           </td>
-                          <td className="px-4 py-3 min-w-[220px] max-w-[300px]">
+                          <td className="px-4 py-3 min-w-[200px] max-w-[280px]">
                             <div className="font-semibold text-slate-900">{comm.nome}</div>
                             {comm.objetivo && (
                               <div className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">
@@ -1068,7 +1171,7 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                           <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                             {comm.presidenteNome}
                           </td>
-                          <td className="px-4 py-3 text-slate-600 max-w-[220px]">
+                          <td className="px-4 py-3 text-slate-600 max-w-[200px]">
                             <span className="font-mono-tabular font-semibold text-slate-900">
                               {comm.membrosNomes.length}
                             </span>{' '}
@@ -1096,15 +1199,45 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void copyCommissionUrl(comm)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] cursor-pointer"
+                                title="Copiar link único da comissão"
+                              >
+                                {copiedId === comm.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                {copiedId === comm.id ? 'Copiado' : 'Link'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setQrCommission(comm)}
+                                className="p-1.5 text-slate-600 hover:text-[#006E3A] rounded-md hover:bg-[#E8F5ED] cursor-pointer"
+                                title="QR Code do Link Único"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                              </button>
+                              {onOpenCommissionPortal && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenCommissionPortal(comm)}
+                                  className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#006E3A] rounded-md hover:bg-[#00572E] cursor-pointer"
+                                  title="Abrir portal de conferência desta comissão"
+                                >
+                                  Portal
+                                </button>
+                              )}
                               {canWrite && (
                                 <button
                                   type="button"
                                   onClick={() => openMembersModal(comm)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
                                   title="Gerenciar membros da comissão"
                                 >
                                   <Users className="w-3.5 h-3.5" />
-                                  Membros
                                 </button>
                               )}
                               {canWrite && (
@@ -1156,93 +1289,100 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
 
-          {/* Cronograma de Atividades */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+      {/* TAB: Cronograma de Atividades */}
+      {subTab === 'cronograma' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div>
               <h3 className="text-sm font-bold text-slate-900">Cronograma de Atividades</h3>
-              <span className="text-xs font-mono-tabular text-slate-500">{schedules.length} etapas</span>
-            </div>
-            {sortedSchedules.length === 0 ? (
-              <p className="text-xs text-slate-500 p-8 text-center">
-                Nenhuma etapa no cronograma. Clique em &ldquo;Nova Etapa&rdquo; para planejar as visitas aos setores.
+              <p className="text-xs text-slate-500 mt-0.5">
+                Etapas e prazos globais aplicados a todos os setores da comissão.
               </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#EBF5EF] border-b border-[#C3E3CF] text-[#004222] font-semibold">
-                    <tr>
-                      <SortableTh label="Atividade / Etapa" sortKey="titulo" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Comissão" sortKey="commissionName" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Abrangência" sortKey="setorNome" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Início" sortKey="dataInicio" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Término" sortKey="dataFim" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Conclusão" sortKey="dataConclusao" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      <SortableTh label="Status" sortKey="status" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
-                      {canWrite && <th className="px-4 py-3 text-right">Ações</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {sortedSchedules.map((sc) => {
-                      const commName =
-                        commissions.find((c) => c.id === sc.commissionId)?.nome || 'Comissão';
-                      return (
-                        <tr key={sc.id} className="odd:bg-white even:bg-[#F3F9F5] hover:bg-[#E6F3EB] transition-colors">
-                          <td className="px-4 py-3 font-medium text-slate-900">
-                            <div>{sc.titulo}</div>
-                            {sc.observacoes && (
-                              <div className="text-[11px] text-slate-500">{sc.observacoes}</div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-slate-600">{commName}</td>
-                          <td className="px-4 py-3 text-slate-700">
-                            {sc.setorNome || 'Todos os setores'}
-                          </td>
-                          <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
-                            {sc.dataInicio ? formatDateBR(sc.dataInicio) : '—'}
-                          </td>
-                          <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
-                            {formatDateBR(sc.dataFim || sc.dataPrevista)}
-                          </td>
-                          <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
-                            {formatDateBR(sc.dataConclusao)}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            {canWrite ? (
-                              <select
-                                value={sc.status}
-                                onChange={(e) =>
-                                  void handleScheduleStatus(sc, e.target.value as ScheduleStatus)
-                                }
-                                className="px-2 py-1 text-xs font-medium bg-slate-50 border border-slate-200 rounded-md"
-                              >
-                                <option value="pendente">Pendente</option>
-                                <option value="em_andamento">Em andamento</option>
-                                <option value="concluida">Concluída</option>
-                              </select>
-                            ) : (
-                              <span className="capitalize">{sc.status.replace('_', ' ')}</span>
-                            )}
-                          </td>
-                          {canWrite && (
-                            <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteSchedule(sc.id)}
-                                className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            </div>
+            <span className="text-xs font-mono-tabular text-slate-500">{schedules.length} etapas</span>
           </div>
+          {sortedSchedules.length === 0 ? (
+            <p className="text-xs text-slate-500 p-8 text-center">
+              Nenhuma etapa no cronograma. Clique em &ldquo;Nova Etapa&rdquo; para planejar o prazo das atividades.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-[#EBF5EF] border-b border-[#C3E3CF] text-[#004222] font-semibold">
+                  <tr>
+                    <SortableTh label="Atividade / Etapa" sortKey="titulo" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Comissão" sortKey="commissionName" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Abrangência" sortKey="setorNome" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Início" sortKey="dataInicio" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Término" sortKey="dataFim" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Conclusão" sortKey="dataConclusao" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    <SortableTh label="Status" sortKey="status" sortConfig={schedSortConfig} onSort={toggleSchedSort} className="px-4 py-3" />
+                    {canWrite && <th className="px-4 py-3 text-right">Ações</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sortedSchedules.map((sc) => {
+                    const commName =
+                      commissions.find((c) => c.id === sc.commissionId)?.nome || 'Comissão';
+                    return (
+                      <tr key={sc.id} className="odd:bg-white even:bg-[#F3F9F5] hover:bg-[#E6F3EB] transition-colors">
+                        <td className="px-4 py-3 font-medium text-slate-900">
+                          <div>{sc.titulo}</div>
+                          {sc.observacoes && (
+                            <div className="text-[11px] text-slate-500">{sc.observacoes}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">{commName}</td>
+                        <td className="px-4 py-3 text-slate-700">
+                          {sc.setorNome || 'Todos os setores'}
+                        </td>
+                        <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
+                          {sc.dataInicio ? formatDateBR(sc.dataInicio) : '—'}
+                        </td>
+                        <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
+                          {formatDateBR(sc.dataFim || sc.dataPrevista)}
+                        </td>
+                        <td className="px-4 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
+                          {formatDateBR(sc.dataConclusao)}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {canWrite ? (
+                            <select
+                              value={sc.status}
+                              onChange={(e) =>
+                                void handleScheduleStatus(sc, e.target.value as ScheduleStatus)
+                              }
+                              className="px-2 py-1 text-xs font-medium bg-slate-50 border border-slate-200 rounded-md"
+                            >
+                              <option value="pendente">Pendente</option>
+                              <option value="em_andamento">Em andamento</option>
+                              <option value="concluida">Concluída</option>
+                            </select>
+                          ) : (
+                            <span className="capitalize">{sc.status.replace('_', ' ')}</span>
+                          )}
+                        </td>
+                        {canWrite && (
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSchedule(sc.id)}
+                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -1683,200 +1823,216 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: Links de Auditoria em Tempo Real */}
+      {/* TAB 3: Auditoria ao Vivo (por comissão/setor aberto via Link Único) */}
       {subTab === 'auditoria' && (
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-          <div className="lg:col-span-2 space-y-3">
-            {auditSessions.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
-                <p className="text-sm font-semibold text-slate-900">Nenhuma sessão de auditoria</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Gere um link de auditoria em tempo real para que a equipe de campo confira os bens pelo celular.
-                </p>
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="text-xs font-semibold text-slate-700">Filtrar Comissão:</label>
+              <select
+                value={liveCommFilter}
+                onChange={(e) => setLiveCommFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+              >
+                <option value="todas">Todas as comissões</option>
+                {commissions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {featuredCommission && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyCommissionUrl(featuredCommission)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer"
+                >
+                  {copiedId === featuredCommission.id ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedId === featuredCommission.id ? 'Link Único Copiado' : 'Copiar Link Único'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrCommission(featuredCommission)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR Code
+                </button>
               </div>
-            ) : (
-              auditSessions.map((session) => {
-                const isSelected = monitoredAuditId === session.id;
-                return (
-                  <div
-                    key={session.id}
-                    onClick={() => setMonitoredAuditId(session.id)}
-                    className={`bg-white border rounded-xl p-4 space-y-3 cursor-pointer transition-colors ${
-                      isSelected ? 'border-[#006E3A] ring-1 ring-[#006E3A]/20' : 'border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs text-slate-500">
-                          {session.setorNome} · Resp.: {session.responsavelEquipe}
-                        </p>
-                        {Array.isArray(session.integrantesNomes) && session.integrantesNomes.length > 0 && (
-                          <p className="text-[11px] text-[#004D28] mt-0.5">
-                            Equipe adicional: {session.integrantesNomes.join(', ')}
-                          </p>
-                        )}
-                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">{session.titulo}</h4>
-                      </div>
-                      <span
-                        className={`text-xs font-semibold capitalize ${
-                          session.status === 'ativa' ? 'text-emerald-700' : 'text-slate-500'
-                        }`}
-                      >
-                        {session.status}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void copyAuditUrl(session);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer"
-                      >
-                        {copiedId === session.id ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-700" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        {copiedId === session.id ? 'Link Copiado' : 'Copiar Link'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setQrAudit(session);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-lg hover:bg-[#D8EFE1] cursor-pointer"
-                      >
-                        <QrCode className="w-3.5 h-3.5" />
-                        QR Code
-                      </button>
-
-                      {canWrite && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openTeamModal(session);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-                        >
-                          <Users className="w-3.5 h-3.5" />
-                          Equipe
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenAuditMobile(session);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
-                      >
-                        Abrir Campo
-                      </button>
-
-                      {canWrite && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleToggleAuditStatus(session);
-                          }}
-                          className="ml-auto text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
-                        >
-                          {session.status === 'ativa' ? 'Encerrar' : 'Reabrir'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
             )}
           </div>
 
-          {/* Live Check Feed */}
-          <div className="lg:col-span-3 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Radio className="w-4 h-4 text-emerald-700" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Acompanhamento em Tempo Real ({liveChecks.length} conferências)
-                </h3>
-              </div>
-              {monitoredAuditId && (
-                <button
-                  type="button"
-                  disabled={loadingLiveChecks}
-                  onClick={() => void fetchLiveChecks()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveChecks ? 'animate-spin' : ''}`} />
-                  Atualizar
-                </button>
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+            <div className="lg:col-span-2 space-y-3">
+              {filteredLiveSessions.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
+                  <p className="text-sm font-semibold text-slate-900">Nenhuma conferência iniciada</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Quando os integrantes abrirem o Link Único da comissão e selecionarem um setor, o acompanhamento ao vivo aparecerá aqui automaticamente.
+                  </p>
+                </div>
+              ) : (
+                filteredLiveSessions.map((session) => {
+                  const isSelected = monitoredAuditId === session.id;
+                  return (
+                    <div
+                      key={session.id}
+                      onClick={() => setMonitoredAuditId(session.id)}
+                      className={`bg-white border rounded-xl p-4 space-y-3 cursor-pointer transition-colors ${
+                        isSelected ? 'border-[#006E3A] ring-1 ring-[#006E3A]/20' : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs text-slate-500">
+                            {session.setorNome} · Resp.: {session.responsavelEquipe}
+                          </p>
+                          {Array.isArray(session.integrantesNomes) && session.integrantesNomes.length > 0 && (
+                            <p className="text-[11px] text-[#004D28] mt-0.5">
+                              Equipe adicional: {session.integrantesNomes.join(', ')}
+                            </p>
+                          )}
+                          <h4 className="text-sm font-bold text-slate-900 mt-0.5">{session.titulo}</h4>
+                        </div>
+                        <span
+                          className={`text-xs font-semibold capitalize ${
+                            session.status === 'ativa' ? 'text-emerald-700' : 'text-slate-500'
+                          }`}
+                        >
+                          {session.status}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTeamModal(session);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            Equipe
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenAuditMobile(session);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] cursor-pointer"
+                        >
+                          Abrir Campo
+                        </button>
+
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleAuditStatus(session);
+                            }}
+                            className="ml-auto text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                          >
+                            {session.status === 'ativa' ? 'Encerrar' : 'Reabrir'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
 
-            {sortedLiveChecks.length === 0 ? (
-              <div className="p-10 text-center">
-                <p className="text-xs text-slate-500">
-                  Selecione uma sessão e abra o link em um dispositivo móvel para acompanhar os checks em tempo real.
-                </p>
+            {/* Live Check Feed */}
+            <div className="lg:col-span-3 bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-emerald-700" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Acompanhamento em Tempo Real ({liveChecks.length} conferências)
+                  </h3>
+                </div>
+                {monitoredAuditId && (
+                  <button
+                    type="button"
+                    disabled={loadingLiveChecks}
+                    onClick={() => void fetchLiveChecks()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveChecks ? 'animate-spin' : ''}`} />
+                    Atualizar
+                  </button>
+                )}
               </div>
-            ) : (
-              <div className="overflow-x-auto max-h-[520px]">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#EBF5EF] border-b border-[#C3E3CF] text-[#004222] font-semibold sticky top-0">
-                    <tr>
-                      <SortableTh label="Tombo" sortKey="tombo" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
-                      <SortableTh label="Bem" sortKey="descricao" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
-                      <SortableTh label="Resultado" sortKey="resultado" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
-                      <SortableTh label="Local Encontrado" sortKey="localizacaoEncontrada" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
-                      <SortableTh label="Responsável" sortKey="conferidoPor" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {sortedLiveChecks.map((chk) => (
-                      <tr key={chk.id} className="odd:bg-white even:bg-[#F3F9F5] hover:bg-[#E6F3EB] transition-colors">
-                        <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[#004222] whitespace-nowrap">
-                          {chk.tombo}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-700 max-w-[200px] truncate">
-                          {chk.descricao}
-                        </td>
-                        <td className="px-4 py-2.5 whitespace-nowrap font-semibold">
-                          {chk.resultado === 'conferido' && (
-                            <span className="text-emerald-700">Conferido</span>
-                          )}
-                          {chk.resultado === 'conferido_manual' && (
-                            <span className="text-amber-700">Conferido (tombo manual)</span>
-                          )}
-                          {chk.resultado === 'divergencia' && (
-                            <span className="text-amber-700">Divergência</span>
-                          )}
-                          {chk.resultado === 'nao_localizado' && (
-                            <span className="text-red-700">Não localizado</span>
-                          )}
-                          {chk.resultado === 'pendente' && (
-                            <span className="text-slate-500">Pendente</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600">
-                          {chk.localizacaoEncontrada || '—'}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
-                          {chk.conferidoPor}
-                        </td>
+
+              {sortedLiveChecks.length === 0 ? (
+                <div className="p-10 text-center">
+                  <p className="text-xs text-slate-500">
+                    Selecione um setor à esquerda para acompanhar as conferências realizadas pelos membros em campo.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[520px]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#EBF5EF] border-b border-[#C3E3CF] text-[#004222] font-semibold sticky top-0">
+                      <tr>
+                        <SortableTh label="Tombo" sortKey="tombo" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
+                        <SortableTh label="Bem" sortKey="descricao" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
+                        <SortableTh label="Resultado" sortKey="resultado" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
+                        <SortableTh label="Local Encontrado" sortKey="localizacaoEncontrada" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
+                        <SortableTh label="Responsável" sortKey="conferidoPor" sortConfig={checksSortConfig} onSort={toggleChecksSort} className="px-4 py-2.5" />
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sortedLiveChecks.map((chk) => (
+                        <tr key={chk.id} className="odd:bg-white even:bg-[#F3F9F5] hover:bg-[#E6F3EB] transition-colors">
+                          <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[#004222] whitespace-nowrap">
+                            {chk.tombo}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 max-w-[200px] truncate">
+                            {chk.descricao}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap font-semibold">
+                            {chk.resultado === 'conferido' && (
+                              <span className="text-emerald-700">Conferido</span>
+                            )}
+                            {chk.resultado === 'conferido_manual' && (
+                              <span className="text-amber-700">Conferido (tombo manual)</span>
+                            )}
+                            {chk.resultado === 'divergencia' && (
+                              <span className="text-amber-700">Divergência</span>
+                            )}
+                            {chk.resultado === 'nao_localizado' && (
+                              <span className="text-red-700">Não localizado</span>
+                            )}
+                            {chk.resultado === 'pendente' && (
+                              <span className="text-slate-500">Pendente</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600">
+                            {chk.localizacaoEncontrada || '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
+                            {chk.conferidoPor}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2065,6 +2221,96 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                 />
               </div>
 
+              {/* Integrantes da Comissão (seleção completa do cadastro de servidores) */}
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    Integrantes da Comissão ({commMemberIds.length + commUnlinkedMembers.length} selecionado(s))
+                  </label>
+                  {servidores.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const toAdd = filteredServidoresForCommModal.map((s) => s.id);
+                          setCommMemberIds((prev) =>
+                            Array.from(new Set([...prev, ...toAdd])).slice(0, LIMITS.MEMBERS_ARRAY_MAX),
+                          );
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] cursor-pointer"
+                      >
+                        Selecionar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCommMemberIds([]);
+                          setCommUnlinkedMembers([]);
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={commMemberSearch}
+                    onChange={(e) => setCommMemberSearch(e.target.value)}
+                    placeholder="Filtrar integrantes por nome, matrícula ou unidade..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#006E3A]"
+                  />
+                </div>
+
+                {servidores.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 p-3 border border-slate-200 rounded-lg text-center">
+                    Cadastre servidores na aba &ldquo;Servidores&rdquo; para incluí-los na comissão.
+                  </p>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-44 overflow-y-auto">
+                    {filteredServidoresForCommModal.map((srv) => {
+                      const checked = commMemberIds.includes(srv.id);
+                      return (
+                        <label
+                          key={srv.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer ${
+                            checked ? 'bg-[#E8F5ED]' : 'hover:bg-[#F3F9F5]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setCommMemberIds((prev) =>
+                                  prev.includes(srv.id)
+                                    ? prev.filter((x) => x !== srv.id)
+                                    : [...prev, srv.id].slice(0, LIMITS.MEMBERS_ARRAY_MAX),
+                                )
+                              }
+                              className="rounded border-slate-300 text-[#006E3A] focus:ring-[#006E3A]"
+                            />
+                            <div className="min-w-0">
+                              <span className="font-medium text-slate-900 block truncate">
+                                {normalizeServidorNome(srv.nome)}
+                              </span>
+                              <span className="text-[11px] text-slate-500 block truncate">
+                                Mat. {srv.matricula}
+                                {srv.unidade ? ` · ${srv.unidade}` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
@@ -2100,9 +2346,9 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
                 <p className="text-xs text-slate-500 mt-0.5">
                   {membersComm.nome} ·{' '}
                   <span className="font-mono-tabular">
-                    {selectedMemberIds.length + unlinkedMemberNames.length}/{LIMITS.MEMBERS_ARRAY_MAX}
+                    {selectedMemberIds.length + unlinkedMemberNames.length}
                   </span>{' '}
-                  membros selecionados
+                  membro(s) selecionado(s)
                 </p>
               </div>
               <button
@@ -2218,9 +2464,37 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
               {/* Seleção entre Servidores Cadastrados */}
               <div className="space-y-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <label className="text-xs font-bold text-slate-900">
-                    Servidores Cadastrados ({servidores.length})
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-xs font-bold text-slate-900">
+                      Servidores Cadastrados ({servidores.length})
+                    </label>
+                    {servidores.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const toAdd = filteredServidoresForMembers.map((s) => s.id);
+                            setSelectedMemberIds((prev) =>
+                              Array.from(new Set([...prev, ...toAdd])).slice(0, LIMITS.MEMBERS_ARRAY_MAX),
+                            );
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-[#004D28] bg-[#E8F5ED] border border-[#C3E3CF] rounded-md hover:bg-[#D8EFE1] cursor-pointer"
+                        >
+                          Selecionar todos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMemberIds([]);
+                            setUnlinkedMemberNames([]);
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
+                        >
+                          Limpar seleção
+                        </button>
+                      </>
+                    )}
+                  </div>
                   <div className="relative w-full sm:w-64">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -2843,14 +3117,14 @@ export const CommissionsView: React.FC<CommissionsViewProps> = ({
         </div>
       )}
 
-      {qrAudit && (
+      {qrCommission && (
         <QRCodeModal
-          isOpen={!!qrAudit}
-          onClose={() => setQrAudit(null)}
-          title={qrAudit.titulo}
-          subtitle={`Auditoria em Tempo Real · ${qrAudit.setorNome}`}
-          responsibleLabel={qrAudit.responsavelEquipe}
-          url={buildAuditUrl(qrAudit)}
+          isOpen={!!qrCommission}
+          onClose={() => setQrCommission(null)}
+          title={qrCommission.nome}
+          subtitle={`Link Único da Comissão${qrCommission.portaria ? ` · ${qrCommission.portaria}` : ''}`}
+          responsibleLabel={`Presidente: ${qrCommission.presidenteNome} (${qrCommission.membrosNomes.length} integrante(s))`}
+          url={buildCommissionUrl(qrCommission)}
         />
       )}
     </div>

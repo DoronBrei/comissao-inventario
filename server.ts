@@ -29,12 +29,15 @@ import {
   getAuditChecksForSession,
   getAuditLogs,
   getPublicAuditBootstrap,
+  getPublicCommissionBootstrap,
   getUntaggedAssetsForSession,
   getWorkspaceBootstrap,
   getWorkspaceTombos,
   importAssetsBulk,
+  importServidoresBulk,
   joinWorkspaceViaLink,
   linkUntaggedAssetToAsset,
+  openCommissionSectorAudit,
   publicAddSectorLocation,
   publicCreateActivityReport,
   publicCreateUntaggedAsset,
@@ -43,6 +46,7 @@ import {
   publicGetAuditChecks,
   publicGetUntaggedAssets,
   publicLinkUntaggedAsset,
+  publicOpenCommissionSectorAudit,
   publicUpsertAuditCheck,
   publicValidateAuditCheckStage2,
   queryAssets,
@@ -139,6 +143,7 @@ async function startServer() {
         inviteToken?: string;
         auditId?: string | null;
         sectorId?: string | null;
+        commissionId?: string | null;
       };
       if (!body.workspaceId || !body.inviteToken) {
         res.status(400).json({ error: 'Parâmetros de convite inválidos.' });
@@ -153,6 +158,7 @@ async function startServer() {
         inviteToken: body.inviteToken,
         auditId: body.auditId,
         sectorId: body.sectorId,
+        commissionId: body.commissionId,
       });
       res.json(result);
     } catch (err) {
@@ -340,6 +346,20 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       sendError(res, err, 'Falha ao excluir servidor.');
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/servidores/import', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body as { rows?: unknown };
+      if (!body || !Array.isArray(body.rows)) {
+        res.status(400).json({ error: 'Lista de servidores inválida para importação.' });
+        return;
+      }
+      const result = await importServidoresBulk(req.params.workspaceId, req.user!.uid, body.rows);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Falha ao importar servidores.');
     }
   });
 
@@ -637,6 +657,26 @@ async function startServer() {
     },
   );
 
+  app.post(
+    '/api/workspaces/:workspaceId/commissions/:commissionId/sectors/:sectorId/session',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as { responsavelNome?: string };
+        const result = await openCommissionSectorAudit({
+          workspaceId: req.params.workspaceId,
+          uid: req.user!.uid,
+          commissionId: req.params.commissionId,
+          sectorId: req.params.sectorId,
+          responsavelNome: typeof body?.responsavelNome === 'string' ? body.responsavelNome : '',
+        });
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao abrir sessão de auditoria do setor.');
+      }
+    },
+  );
+
   // ---------------------------------------------------------------------------
   // Public Token-Validated Audit Link Routes (incognito / multi-device access)
   // ---------------------------------------------------------------------------
@@ -646,6 +686,41 @@ async function startServer() {
     if (typeof req.query.token === 'string' && req.query.token.trim()) return req.query.token.trim();
     return '';
   };
+
+  app.get('/api/public/commission', async (req, res) => {
+    try {
+      const workspaceId = typeof req.query.w === 'string' ? req.query.w.trim() : '';
+      const commissionId = typeof req.query.comissao === 'string' ? req.query.comissao.trim() : '';
+      const token = readAuditToken(req);
+      const data = await getPublicCommissionBootstrap({
+        workspaceId,
+        commissionId,
+        token,
+      });
+      res.json(data);
+    } catch (err) {
+      sendError(res, err, 'Falha ao abrir portal da comissão.');
+    }
+  });
+
+  app.post(
+    '/api/public/commission/:workspaceId/:commissionId/sectors/:sectorId/session',
+    async (req, res) => {
+      try {
+        const body = req.body as { responsavelNome?: string };
+        const result = await publicOpenCommissionSectorAudit({
+          workspaceId: req.params.workspaceId,
+          commissionId: req.params.commissionId,
+          sectorId: req.params.sectorId,
+          token: readAuditToken(req),
+          responsavelNome: typeof body?.responsavelNome === 'string' ? body.responsavelNome : '',
+        });
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, 'Falha ao abrir auditoria do setor pelo link.');
+      }
+    },
+  );
 
   app.get('/api/public/audit', async (req, res) => {
     try {

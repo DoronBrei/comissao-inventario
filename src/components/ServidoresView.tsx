@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ChevronDown, Edit2, Plus, Search, Trash2, X } from 'lucide-react';
+import { AlertCircle, ChevronDown, Edit2, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { api, ApiClientError } from '../lib/api';
 import {
   LIMITS,
@@ -9,6 +9,7 @@ import {
   Servidor,
   WorkspaceRole,
 } from '../types';
+import { ServidoresCsvImportModal } from './ServidoresCsvImportModal';
 import { SortableTh, useTableSort } from './SortableTh';
 
 interface ServidoresViewProps {
@@ -17,6 +18,7 @@ interface ServidoresViewProps {
   servidores: Servidor[];
   sectors: Sector[];
   onServidorCreated?: (created: Servidor) => void;
+  onServidoresImported?: (created: Servidor[]) => void;
   onServidorUpdated?: (updated: Servidor) => void;
   onServidorDeleted?: (id: string) => void;
 }
@@ -27,11 +29,13 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
   servidores,
   sectors,
   onServidorCreated,
+  onServidoresImported,
   onServidorUpdated,
   onServidorDeleted,
 }) => {
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -210,14 +214,24 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
           />
         </div>
         {canWrite && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Servidor
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#004222] bg-[#E8F5ED] border border-[#B8DFC7] rounded-lg hover:bg-[#D8EFE1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Upload className="w-4 h-4 text-[#006E3A]" />
+              Importar CSV
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#006E3A] rounded-lg hover:bg-[#00572E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Servidor
+            </button>
+          </div>
         )}
       </div>
 
@@ -524,6 +538,14 @@ export const ServidoresView: React.FC<ServidoresViewProps> = ({
           </div>
         </div>
       )}
+
+      <ServidoresCsvImportModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        workspaceId={workspaceId}
+        existingServidores={servidores}
+        onImportSuccess={(created) => onServidoresImported?.(created)}
+      />
     </div>
   );
 };

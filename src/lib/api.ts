@@ -76,6 +76,25 @@ export interface PublicAuditBootstrapResponse {
   untaggedAssets: UntaggedAsset[];
 }
 
+export interface PublicCommissionBootstrapResponse {
+  workspaceId: string;
+  workspaceName: string;
+  commission: Commission;
+  sectors: Sector[];
+  servidores: Servidor[];
+  assetLocationBuckets: AssetLocationBucket[];
+  auditSessions: AuditSession[];
+  checksBySession: Record<string, AuditCheck[]>;
+}
+
+export interface OpenCommissionSectorResponse {
+  session: AuditSession;
+  sector: Sector;
+  assets: Asset[];
+  checks: AuditCheck[];
+  untaggedAssets: UntaggedAsset[];
+}
+
 export const api = {
   async ensureWorkspace(): Promise<{
     workspaceId: string;
@@ -92,6 +111,7 @@ export const api = {
     inviteToken: string;
     auditId?: string | null;
     sectorId?: string | null;
+    commissionId?: string | null;
   }): Promise<{ workspaceId: string; workspaceName: string; role: WorkspaceRole }> {
     const res = await authFetch('/api/workspace/join', {
       method: 'POST',
@@ -267,6 +287,31 @@ export const api = {
       { method: 'DELETE' },
     );
     await parseJson(res);
+  },
+
+  async importServidoresBulk(
+    workspaceId: string,
+    rows: Array<{
+      matricula: string;
+      nome: string;
+      qra?: string;
+      telefone?: string;
+      unidade?: string;
+    }>,
+  ): Promise<{
+    insertedCount: number;
+    skippedDuplicates: number;
+    skippedInvalid: number;
+    created: Servidor[];
+  }> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/servidores/import`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rows }),
+      },
+    );
+    return parseJson(res);
   },
 
   async createCommission(
@@ -533,7 +578,58 @@ export const api = {
     await parseJson(res);
   },
 
+  async openCommissionSectorAudit(
+    workspaceId: string,
+    commissionId: string,
+    sectorId: string,
+    responsavelNome: string,
+  ): Promise<OpenCommissionSectorResponse> {
+    const res = await authFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/commissions/${encodeURIComponent(commissionId)}/sectors/${encodeURIComponent(sectorId)}/session`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ responsavelNome }),
+      },
+    );
+    return parseJson(res);
+  },
+
   // Public token-validated endpoints (incognito / unauthenticated link access)
+  async getPublicCommissionBootstrap(params: {
+    workspaceId: string;
+    commissionId: string;
+    token: string;
+  }): Promise<PublicCommissionBootstrapResponse> {
+    const sp = new URLSearchParams();
+    sp.set('w', params.workspaceId);
+    sp.set('comissao', params.commissionId);
+    const res = await fetch(`/api/public/commission?${sp.toString()}`, {
+      headers: { 'x-audit-token': params.token },
+    });
+    return parseJson(res);
+  },
+
+  async publicOpenCommissionSectorAudit(params: {
+    workspaceId: string;
+    commissionId: string;
+    sectorId: string;
+    token: string;
+    responsavelNome: string;
+  }): Promise<OpenCommissionSectorResponse> {
+    const res = await fetch(
+      `/api/public/commission/${encodeURIComponent(params.workspaceId)}/${encodeURIComponent(params.commissionId)}/sectors/${encodeURIComponent(params.sectorId)}/session`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-audit-token': params.token,
+        },
+        body: JSON.stringify({ responsavelNome: params.responsavelNome }),
+      },
+    );
+    return parseJson(res);
+  },
+
   async getPublicAuditBootstrap(params: {
     workspaceId: string;
     auditId?: string | null;

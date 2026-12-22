@@ -19,6 +19,7 @@ export async function joinWorkspaceViaLink(params: {
   inviteToken: string;
   auditId?: string | null;
   sectorId?: string | null;
+  commissionId?: string | null;
 }): Promise<{ workspaceId: string; role: WorkspaceRole }> {
   const res = await api.joinWorkspace(params);
   return {

@@ -112,6 +112,7 @@ const SCHEMA_STATEMENTS = [
     "data_fim" text DEFAULT '',
     "objetivo" text DEFAULT '',
     "status" text DEFAULT 'ativa' NOT NULL,
+    "share_token" text DEFAULT '',
     "created_by" text NOT NULL,
     "created_at" timestamp DEFAULT now() NOT NULL,
     "updated_at" timestamp DEFAULT now() NOT NULL
@@ -236,6 +237,7 @@ const SCHEMA_STATEMENTS = [
   `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_uid" text DEFAULT ''`,
   `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "validado_em" timestamp`,
   `ALTER TABLE "audit_checks" ADD COLUMN IF NOT EXISTS "observacao_etapa2" text DEFAULT ''`,
+  `ALTER TABLE "commissions" ADD COLUMN IF NOT EXISTS "share_token" text DEFAULT ''`,
 ];
 
 export async function ensureSchemaInitialized(): Promise<void> {

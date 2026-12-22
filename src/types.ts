@@ -32,7 +32,7 @@ export const LIMITS = {
   OBJECTIVE_MAX: 500,
   REPORT_TEXT_MAX: 1000,
   OBSERVACAO_MAX: 400,
-  MEMBERS_ARRAY_MAX: 30,
+  MEMBERS_ARRAY_MAX: 1000,
   SUBSETORES_ARRAY_MAX: 50,
 } as const;
 
@@ -115,6 +115,7 @@ export interface Commission {
   dataFim?: string;
   objetivo?: string;
   status: CommissionStatus;
+  shareToken?: string;
   createdBy: string;
   createdAt?: DateValue;
   updatedAt?: DateValue;
